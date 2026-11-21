@@ -48,25 +48,35 @@ class P2Flux_WC_Webhook {
 	 * @return array<string,string>
 	 */
 	public static function setup_extras( $order ) {
-		$home = home_url( '/' );
-		$host = (string) wp_parse_url( $home, PHP_URL_HOST );
-		if ( 'https' !== wp_parse_url( $home, PHP_URL_SCHEME ) || false === strpos( $host, '.' ) || 1 === preg_match( '/(^localhost$|\.local$|\.test$|\.localhost$|^[0-9.]+$)/', $host ) ) {
+		$query = array(
+			'wc-api' => self::ENDPOINT,
+			'order'  => $order->get_id(),
+			'key'    => $order->get_order_key(),
+		);
+		$home  = home_url( '/' );
+		$host  = (string) wp_parse_url( $home, PHP_URL_HOST );
+		$local = 'https' !== wp_parse_url( $home, PHP_URL_SCHEME ) || false === strpos( $host, '.' ) || 1 === preg_match( '/(^localhost$|\.local$|\.test$|\.localhost$|^[0-9.]+$)/', $host );
+
+		/**
+		 * The address P2Flux reports a signed subscription to. '' = none (the default for a store P2Flux
+		 * cannot reach). A store behind a proxy, or one under test behind a relay, names its public
+		 * address here; the query (`$query`) must reach `?wc-api=p2flux_subscription` unchanged.
+		 *
+		 * @param string   $url   Default address, or '' for a local store.
+		 * @param WC_Order $order The order.
+		 * @param array    $query The query the receiver needs.
+		 */
+		$notify = (string) apply_filters( 'p2flux_wc_subscription_webhook_url', $local ? '' : add_query_arg( $query, $home ), $order, $query );
+		if ( '' === $notify || 0 !== strpos( $notify, 'https://' ) ) {
 			return array();
 		}
 
-		$notify = add_query_arg(
-			array(
-				'wc-api' => self::ENDPOINT,
-				'order'  => $order->get_id(),
-				'key'    => $order->get_order_key(),
-			),
-			$home
-		);
+		$extras = array( 'notify_url' => $notify );
+		if ( ! $local ) {
+			$extras['return_url'] = $order->get_checkout_order_received_url();
+		}
 
-		return array(
-			'notify_url' => $notify,
-			'return_url' => $order->get_checkout_order_received_url(),
-		);
+		return $extras;
 	}
 
 	/**
@@ -76,7 +86,7 @@ class P2Flux_WC_Webhook {
 	 * customer from subscribing: the setup is then made without them, and the pay page's own hand-off
 	 * is what there was before.
 	 *
-	 * @param \P2Flux\P2FluxClient $client Client.
+	 * @param \P2FluxWC\Vendor\P2Flux\P2FluxClient $client Client.
 	 * @param array                $terms  Setup terms.
 	 * @param WC_Order             $order  The order the setup belongs to.
 	 * @return array The API's answer.
@@ -148,7 +158,7 @@ class P2Flux_WC_Webhook {
 
 		try {
 			$event = $client->verifyWebhook( $raw, $signature );
-		} catch ( \P2Flux\P2FluxException $e ) {
+		} catch ( \P2FluxWC\Vendor\P2Flux\P2FluxException $e ) {
 			// A bad or stale signature is a refusal; an API that could not be asked for its keys is "later".
 			self::answer( 'INVALID_REQUEST' === $e->action ? 400 : 503 );
 		} catch ( \Throwable $e ) {

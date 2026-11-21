@@ -1,0 +1,22 @@
+<?php
+/**
+ * Plugin Name: P2Flux test webhook relay (development only)
+ *
+ * A local store cannot be reached by P2Flux. For an end-to-end test the subscription webhook is sent
+ * to a public relay instead (the test server's hooks receiver keeps the exact bytes and signature),
+ * and replayed into this store by hand. Development only: copy it into dev/mu-plugins/ as .php for a
+ * test and remove it afterwards. Lives in dev/, never in the plugin zip.
+ *
+ * @package P2Flux_For_WooCommerce
+ */
+
+defined( 'ABSPATH' ) || exit;
+
+add_filter(
+	'p2flux_wc_subscription_webhook_url',
+	static function ( $url, $order, $query ) {
+		return add_query_arg( $query, 'https://hooks-test.modulout.com/woo-dev' );
+	},
+	10,
+	3
+);
