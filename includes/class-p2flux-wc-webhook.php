@@ -148,7 +148,8 @@ class P2Flux_WC_Webhook {
 			self::answer( 200 );
 		}
 
-		$subscription = P2Flux_WC_Subscriptions::for_order( $order, true );
+		// The signup's parent order, or the renewal order a re-authorization at new terms was started for.
+		$subscription = P2Flux_WC_Subscriptions::for_order( $order );
 		if ( ! $subscription ) {
 			self::answer( 200 );
 		}
@@ -172,7 +173,6 @@ class P2Flux_WC_Webhook {
 		}
 
 		$pending = P2Flux_WC_Auth_History::pending( $subscription );
-		$initial = ! $pending || ! isset( $pending['purpose'] ) || 'reauth' !== $pending['purpose'];
 		if ( $pending ) {
 			// The same door the pay page's hand-off comes through: terms and salt of THIS order's setup, or nothing.
 			$stored = P2Flux_WC_Activation::store( $subscription, $order, $data['subscription'] );
@@ -184,10 +184,10 @@ class P2Flux_WC_Webhook {
 			}
 		}
 
-		// The first payment, exactly as the pay page would ask for it (a re-authorization at new terms collects
-		// nothing by itself). Whatever it answers, the reference is stored: an approval that is not final yet is
-		// retried by the store's own schedule, not by P2Flux.
-		if ( $initial && P2Flux_WC_Auth_History::active( $subscription ) && ! $order->is_paid() ) {
+		// What this order is owed - the first payment of a signup, or the outstanding renewal a re-authorization
+		// was made for - exactly as the page would ask for it. Whatever it answers, the reference is stored: an
+		// approval that is not final yet is retried by the store's own schedule, not by P2Flux.
+		if ( P2Flux_WC_Auth_History::active( $subscription ) && ! $order->is_paid() ) {
 			P2Flux_WC_Charger::collect( P2Flux_WC_Subscriptions::ref( $subscription ), $order->get_id() );
 		}
 

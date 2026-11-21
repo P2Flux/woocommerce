@@ -249,16 +249,20 @@ class P2Flux_WC_Account {
 
 		try {
 			$settings = get_option( 'woocommerce_p2flux_settings', array() );
-			$setup    = P2Flux_WC_Client::for_environment( $environment )->createSubscription(
-				array(
+			$reauth_terms = array(
 					'recipient' => $recipient,
 					'amount'    => P2Flux_WC_Money::format( $units ),
 					'period'    => $period,
 					// The same allowance shape the customer signed up with: a re-authorization changes the
 					// amount, not the terms around it.
 					'allowance' => P2Flux_WC_Money::allowance_term( isset( $active['allowance'] ) ? (string) $active['allowance'] : ( isset( $settings['allowance'] ) ? (string) $settings['allowance'] : 'unlimited' ) ),
-				)
-			);
+				);
+			$renewal      = (int) $collection['renewal_order_id'] ? wc_get_order( (int) $collection['renewal_order_id'] ) : null;
+			// With the outstanding renewal order to hang it on, the store is told of the signature by P2Flux's server
+			// too (a customer who signs on their phone); without one, the window's own hand-off as before.
+			$setup        = $renewal
+				? P2Flux_WC_Webhook::create_setup( P2Flux_WC_Client::for_environment( $environment ), $reauth_terms, $renewal )
+				: P2Flux_WC_Client::for_environment( $environment )->createSubscription( $reauth_terms );
 		} catch ( \Exception $e ) {
 			P2Flux_WC_Logger::error( 'could not create a re-authorization setup', array( 'subscription' => $subscription->get_id(), 'error' => $e->getMessage() ) );
 			wp_send_json_error( array( 'message' => __( 'P2Flux could not be reached. Please try again shortly.', 'p2flux-for-woocommerce' ) ), 502 );
