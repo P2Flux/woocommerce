@@ -24,6 +24,8 @@
 	var statusLine = document.getElementById( 'p2flux-status' );
 	var popup = null;
 	var settled = false;
+	// True once the first payment is being asked for: by the wallet window's message, or by the watch below.
+	var activating = false;
 	var openedToken = '';
 	var modeLink = document.getElementById( 'p2flux-mode' );
 	var gasNote = document.getElementById( 'p2flux-gas-note' );
@@ -159,6 +161,7 @@
 	 * broken.
 	 */
 	function activate( capability ) {
+		activating = true;
 		say( config.i18n.collecting, 'busy' );
 
 		post( config.ajax.activate, capability ? { subscription: capability } : {} )
@@ -246,6 +249,40 @@
 		}, 1000 );
 	}
 
+	/**
+	 * While the wallet window is open for a subscription, ask the store whether it has been authorized.
+	 *
+	 * A customer who finishes on their phone (no wallet in this browser, so the window sent them there)
+	 * never makes that window speak. The store hears of the signature from P2Flux's server instead, and
+	 * this is how this page finds out: it then collects the first payment as if the window had told it,
+	 * and closes the window, which would otherwise wait on "continue on your phone" for good.
+	 */
+	function watchAuthorized() {
+		if ( 'subscribe' !== config.mode || ! config.ajax.state ) {
+			return;
+		}
+		var timer = window.setInterval( function () {
+			if ( settled || activating ) {
+				window.clearInterval( timer );
+				return;
+			}
+			post( config.ajax.state, {} )
+				.then( function ( response ) {
+					var state = response && response.success && response.data ? response.data : {};
+					if ( ( ! state.authorized && ! state.paid ) || settled || activating ) {
+						return;
+					}
+					window.clearInterval( timer );
+					if ( popup && ! popup.closed ) {
+						popup.close();
+					}
+					popup = null;
+					activate( '' );
+				} )
+				.catch( function () {} );
+		}, 5000 );
+	}
+
 	function hostedUrl() {
 		// Remember which intent the window was sent to pay: the one verification must ask about,
 		// even if the page's current intent changes while that window is still open.
@@ -275,6 +312,7 @@
 		button.hidden = true;
 		say( config.i18n.opening, 'busy' );
 		watchPopup();
+		watchAuthorized();
 		return true;
 	};
 
@@ -300,6 +338,7 @@
 
 			say( config.i18n.opening, 'busy' );
 			watchPopup();
+			watchAuthorized();
 		} );
 	}
 

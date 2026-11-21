@@ -270,7 +270,7 @@ class P2Flux_WC_Account {
 				'purpose'          => 'reauth',
 				'setup_token'      => (string) $setup['setup_token'],
 				'salt'             => isset( $setup['salt'] ) ? (string) $setup['salt'] : '',
-				'expires'          => isset( $setup['expires_at'] ) ? (int) $setup['expires_at'] : time() + DAY_IN_SECONDS,
+				'expires'          => P2Flux_WC_Webhook::reusable_until( $setup ),
 				'units'            => $units,
 				'period'           => $period,
 				'recipient'        => $recipient,

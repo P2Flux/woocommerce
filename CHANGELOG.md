@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.2 - unreleased
+
+### Fixed
+
+- **Subscriptions signed on a phone were never activated.** The pay page learned of a signed subscription only
+  from the wallet window it had opened; a customer who finished in a phone wallet's browser (or on a desktop that
+  handed over to the phone) left the page waiting, the store never got the subscription reference and never
+  collected. The store now gives every subscription setup a webhook (`?wc-api=p2flux_subscription`): P2Flux's server
+  reports the signature from any device, it goes through the same checks and lock as the page's own hand-off, and
+  the first payment is collected once. The pay page notices by itself and closes the waiting wallet window.
+  Needs a public https store address and the P2Flux API from 2026-11-21; otherwise nothing changes.
+- **A subscription checkout was reused for up to a day**, although P2Flux lets a setup be signed for about 15
+  minutes: a customer returning later met a checkout that could only refuse. A new setup is now made once the old
+  one can no longer be signed.
+
 ## 1.3.1 — 2026-11-09
 
 - The checkout's payment check asks the P2Flux API at most once per order every 3 seconds (the page asks

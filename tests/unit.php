@@ -350,6 +350,18 @@ check( 'and does not promote the superseded one back', null === P2Flux_WC_Auth_H
 $serialized = (string) $subscription->get_meta( P2Flux_WC_Auth_History::META );
 check( 'no capability is ever stored in plaintext', false === strpos( $serialized, 'p2s2.capability' ) );
 
+// --- subscription setups: reused only while they can still be signed; the webhook only for a reachable store ---
+require __DIR__ . '/../includes/class-p2flux-wc-webhook.php';
+$now = time();
+check( 'a setup is reusable until shortly before the checkout stops taking signatures', $now + 900 - P2Flux_WC_Webhook::MARGIN === P2Flux_WC_Webhook::reusable_until( array( 'expires_at' => $now + 86400, 'checkout_valid_until' => $now + 900 ) ) );
+check( 'never for a day, also against an API that does not say (15 minutes, as the hosted page always applied)', abs( P2Flux_WC_Webhook::reusable_until( array( 'expires_at' => $now + 86400 ) ) - ( $now + 900 - P2Flux_WC_Webhook::MARGIN ) ) <= 1 );
+check( 'and never past the token itself', $now + 60 === P2Flux_WC_Webhook::reusable_until( array( 'expires_at' => $now + 60, 'checkout_valid_until' => $now + 900 ) ) );
+check( 'a setup past that point is not offered again', null === ( static function () use ( $now ) {
+	$s = new P2Flux_Test_Object();
+	P2Flux_WC_Auth_History::set_pending( $s, array( 'purpose' => 'initial', 'setup_token' => 'p2setup2.x', 'salt' => '1', 'expires' => $now - 1, 'units' => 1, 'period' => 1 ) );
+	return P2Flux_WC_Auth_History::pending( $s );
+} )() );
+
 echo "\n";
 echo 0 === $failures
 	? "all {$checks} checks passed\n"

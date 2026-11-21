@@ -30,7 +30,7 @@ class P2Flux_WC_Ajax {
 	 * @return void
 	 */
 	public static function init() {
-		foreach ( array( 'verify', 'check', 'activate', 'mode' ) as $endpoint ) {
+		foreach ( array( 'verify', 'check', 'activate', 'mode', 'state' ) as $endpoint ) {
 			add_action( 'wc_ajax_p2flux_' . $endpoint, array( __CLASS__, $endpoint ) );
 			add_action( 'wc_ajax_nopriv_p2flux_' . $endpoint, array( __CLASS__, $endpoint ) );
 		}
@@ -252,6 +252,29 @@ class P2Flux_WC_Ajax {
 		$outcome = P2Flux_WC_Charger::collect( P2Flux_WC_Subscriptions::ref( $subscription ), $order->get_id() );
 
 		wp_send_json_success( P2Flux_WC_Activation::to_page_result( $outcome, $order ) );
+	}
+
+	/**
+	 * Has this order's subscription been authorized yet? Asked by the pay page while the wallet window is
+	 * open: a customer who finished on their phone never makes that window speak, and the store hears of
+	 * it from P2Flux's webhook instead. Read-only; `activate` does the work once this says yes.
+	 *
+	 * @return void
+	 */
+	public static function state() {
+		$order = self::authorized_order();
+		if ( ! $order ) {
+			wp_send_json_error( array( 'code' => 'FORBIDDEN' ), 403 );
+		}
+
+		$subscription = P2Flux_WC_Subscriptions::for_order( $order, true );
+
+		wp_send_json_success(
+			array(
+				'authorized' => $subscription && (bool) P2Flux_WC_Auth_History::active( $subscription ),
+				'paid'       => $order->is_paid(),
+			)
+		);
 	}
 
 	/**

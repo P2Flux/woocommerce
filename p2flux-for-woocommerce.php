@@ -65,6 +65,7 @@ function p2flux_wc_load() {
 			'charger',
 			'payments',
 			'activation',
+			'webhook',
 			'refunds',
 			'jobs',
 			'ajax',
@@ -127,6 +128,7 @@ add_action(
 		 * on `woocommerce_blocks_loaded`, which has already fired by now. */
 		P2Flux_WC_Blocks::register_cart_data();
 		P2Flux_WC_Ajax::init();
+		P2Flux_WC_Webhook::init();
 		add_action( 'wp_enqueue_scripts', array( 'P2Flux_WC_Checkout_Page', 'handoff' ) );
 		P2Flux_WC_Native_Product::init();
 		P2Flux_WC_Native_Emails::init();
