@@ -70,16 +70,54 @@ class P2Flux_WC_Jobs {
 		// One pending job per order per kind: a retry ladder that schedules itself twice halves its
 		// own interval every round. But a request for SOONER wins: a day-long dunning wait must not
 		// swallow the sixty-second retry a period boundary asked for.
-		$when = time() + max( 0, (int) $delay );
-		if ( as_has_scheduled_action( $hook, $args, self::GROUP ) ) {
-			$pending = function_exists( 'as_next_scheduled_action' ) ? as_next_scheduled_action( $hook, $args, self::GROUP ) : true;
-			if ( ! is_int( $pending ) || $pending <= $when + 5 ) {
+		$when    = time() + max( 0, (int) $delay );
+		$pending = self::pending_at( $hook, $args );
+		if ( $pending > 0 ) {
+			if ( $pending <= $when + 5 ) {
 				return;
 			}
 			as_unschedule_all_actions( $hook, $args, self::GROUP );
 		}
 
 		as_schedule_single_action( $when, $hook, $args, self::GROUP );
+	}
+
+	/**
+	 * When the earliest PENDING job of this kind runs: unix seconds, or 0 when there is none.
+	 *
+	 * Only pending counts. Action Scheduler's as_has_scheduled_action() and as_next_scheduled_action()
+	 * also count the action that is running right now, so a job asking for its own follow-up (a
+	 * reconcile still confirming, a renewal moving the schedule on) found itself and scheduled nothing.
+	 *
+	 * @param string $hook Hook.
+	 * @param array  $args Args.
+	 * @return int
+	 */
+	public static function pending_at( $hook, array $args ) {
+		if ( ! function_exists( 'as_get_scheduled_actions' ) ) {
+			return 0;
+		}
+		$found = as_get_scheduled_actions(
+			array(
+				'hook'     => $hook,
+				'args'     => $args,
+				'group'    => self::GROUP,
+				'status'   => 'pending',
+				'orderby'  => 'date',
+				'order'    => 'ASC',
+				'per_page' => 1,
+			),
+			'objects'
+		);
+		$action = $found ? reset( $found ) : null;
+		if ( ! is_object( $action ) ) {
+			return 0;
+		}
+		$schedule = is_callable( array( $action, 'get_schedule' ) ) ? $action->get_schedule() : null;
+		$date     = $schedule && is_callable( array( $schedule, 'get_date' ) ) ? $schedule->get_date() : null;
+
+		// A pending job without a date runs as soon as possible.
+		return $date ? max( 1, (int) $date->getTimestamp() ) : 1;
 	}
 
 	/**

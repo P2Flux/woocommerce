@@ -649,6 +649,12 @@ function as_next_scheduled_action( $hook, $args = array(), $group = '' ) {
 	unset( $group );
 	$next = false;
 	foreach ( $GLOBALS['p2flux_test_scheduled'] as $job ) {
+		// As Action Scheduler does: an action that is running right now answers `true`, before any pending one.
+		if ( $job['hook'] === $hook && ( empty( $args ) || (int) $job['order'] === (int) $args[0] ) && 'running' === p2flux_test_job_status( $job ) ) {
+			return true;
+		}
+	}
+	foreach ( $GLOBALS['p2flux_test_scheduled'] as $job ) {
 		if ( $job['hook'] === $hook && ( empty( $args ) || (int) $job['order'] === (int) $args[0] ) ) {
 			$next = false === $next ? $job['time'] : min( $next, $job['time'] );
 		}
@@ -679,18 +685,52 @@ function as_schedule_recurring_action( $timestamp, $interval, $hook, $args = arr
  * @return array<int,int>
  */
 function as_get_scheduled_actions( $query = array(), $format = 'ids' ) {
-	unset( $format );
 	$found = array();
 	foreach ( $GLOBALS['p2flux_test_scheduled'] as $index => $job ) {
-		if ( ( isset( $query['group'] ) && $job['group'] !== $query['group'] )
-			|| ( isset( $query['status'] ) && $job['status'] !== $query['status'] )
+		if ( ( isset( $query['group'] ) && isset( $job['group'] ) && $job['group'] !== $query['group'] )
+			|| ( isset( $query['hook'] ) && $job['hook'] !== $query['hook'] )
+			|| ( ! empty( $query['args'] ) && (int) $job['order'] !== (int) $query['args'][0] )
+			|| ( isset( $query['status'] ) && p2flux_test_job_status( $job ) !== $query['status'] )
 			|| ( isset( $query['date'] ) && '<=' === $query['date_compare'] && $job['time'] > (int) $query['date'] ) ) {
 			continue;
 		}
-		$found[] = $index + 1;
+		$found[ $index + 1 ] = 'objects' === $format ? new P2Flux_Test_Action( isset( $job['time'] ) ? (int) $job['time'] : time() + (int) $job['delay'] ) : $index + 1;
+	}
+	if ( isset( $query['orderby'] ) && 'date' === $query['orderby'] && 'objects' === $format ) {
+		uasort( $found, static function ( $a, $b ) { return $a->get_schedule()->get_date()->getTimestamp() <=> $b->get_schedule()->get_date()->getTimestamp(); } );
 	}
 
-	return array_slice( $found, 0, isset( $query['per_page'] ) ? (int) $query['per_page'] : 5 );
+	return array_slice( $found, 0, isset( $query['per_page'] ) ? (int) $query['per_page'] : 5, 'objects' === $format );
+}
+
+/**
+ * A scheduled action as `as_get_scheduled_actions( ..., 'objects' )` returns it: only its date is read.
+ */
+class P2Flux_Test_Action {
+	/** @var int */
+	private $at;
+	/** @param int $at Unix seconds. */
+	public function __construct( $at ) {
+		$this->at = $at;
+	}
+	/** @return P2Flux_Test_Action */
+	public function get_schedule() {
+		return $this;
+	}
+	/** @return DateTime */
+	public function get_date() {
+		return new DateTime( '@' . $this->at );
+	}
+}
+
+/**
+ * A fake job's status: `running` for the action Action Scheduler is executing right now.
+ *
+ * @param array $job Job.
+ * @return string
+ */
+function p2flux_test_job_status( array $job ) {
+	return isset( $job['status'] ) ? (string) $job['status'] : 'pending';
 }
 
 /**
@@ -722,7 +762,8 @@ function as_unschedule_all_actions( $hook, $args = array(), $group = '' ) {
 		array_filter(
 			$GLOBALS['p2flux_test_scheduled'],
 			static function ( $job ) use ( $hook, $args ) {
-				if ( $job['hook'] !== $hook ) {
+				// Cancelling never touches the action that is running.
+				if ( $job['hook'] !== $hook || 'running' === p2flux_test_job_status( $job ) ) {
 					return true;
 				}
 

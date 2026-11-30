@@ -492,7 +492,8 @@ class P2Flux_WC_Native_Scheduler {
 			return;
 		}
 		$args = array( $subscription->get_id() );
-		if ( as_has_scheduled_action( self::HOOK, $args, self::GROUP ) ) {
+		// Pending only: this is often called from inside the renewal job itself.
+		if ( P2Flux_WC_Jobs::pending_at( self::HOOK, $args ) > 0 ) {
 			return;
 		}
 		as_schedule_single_action( max( time(), $at + self::grace( self::contract_period( $subscription ) ) ), self::HOOK, $args, self::GROUP );
@@ -853,7 +854,7 @@ class P2Flux_WC_Native_Scheduler {
 			return;
 		}
 		$args = array( (int) $id );
-		if ( as_has_scheduled_action( self::HOOK, $args, self::GROUP ) ) {
+		if ( P2Flux_WC_Jobs::pending_at( self::HOOK, $args ) > 0 ) {
 			return;
 		}
 		as_schedule_single_action( time() + max( 0, (int) $delay ), self::HOOK, $args, self::GROUP );

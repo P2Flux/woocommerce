@@ -529,6 +529,28 @@ P2Flux_WC_Native_Scheduler::after_missed( $sub, $renewal );
 $again   = json_decode( (string) wc_get_order( $renewal->get_id() )->get_meta( '_p2flux_notified' ), true );
 check( 'the balance failure emailed once', is_array( $first ) && isset( $first['balance'] ) && 1 === count( $first ) );
 check( 'the period passing afterwards adds no second email to that order', $again === $first );
+echo "\njobs that ask for their own follow-up (Action Scheduler counts the running action as scheduled)\n";
+// Found on Base Sepolia (1.4.0 release test): a renewal job that ran, or a reconcile job still confirming, scheduled
+// nothing after itself, because as_has_scheduled_action() and as_next_scheduled_action() see the job doing the asking.
+list( $sub, $parent, $auth ) = native_signup( 5 );
+p2flux_test_respond( '/v1/charges', array( 'status' => 'CHARGED', 'ok' => true, 'action' => 'SUCCESS', 'tx_hash' => '0x' . str_repeat( 'c1', 32 ), 'period_index' => 0 ) );
+collect( $sub, $parent->get_id() );
+P2Flux_WC_Auth_History::activate( $sub, array_merge( $auth, array( 'start' => time() - 70, 'cap' => P2Flux_WC_Crypto::encrypt( 'p2s2.capability' ) ) ) );
+$sub = P2Flux_WC_Native_Subscription::load( $sub->get_id() );
+$sub->set_timestamp( 'schedule_anchor', time() - 70 ); $sub->set_timestamp( 'next_payment_at', time() - 10 ); $sub->save();
+$GLOBALS['p2flux_test_scheduled'] = array( array( 'hook' => P2Flux_WC_Native_Scheduler::HOOK, 'order' => $sub->get_id(), 'delay' => 0, 'time' => time() - 5, 'group' => 'p2flux', 'status' => 'running' ) );
+p2flux_test_respond( '/v1/charges', array( 'status' => 'CHARGED', 'ok' => true, 'action' => 'SUCCESS', 'tx_hash' => '0x' . str_repeat( 'c2', 32 ), 'period_index' => 1 ) );
+P2Flux_WC_Native_Scheduler::renewal( $sub->get_id() );
+$sub  = P2Flux_WC_Native_Subscription::load( $sub->get_id() );
+$next = array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) use ( $sub ) { return P2Flux_WC_Native_Scheduler::HOOK === $j['hook'] && (int) $j['order'] === (int) $sub->get_id() && 'running' !== p2flux_test_job_status( $j ); } );
+check( 'a renewal collected inside the renewal job schedules the next renewal job', 1 === (int) $sub->get( 'cycle' ) && 1 === count( $next ) );
+$GLOBALS['p2flux_test_scheduled'] = array( array( 'hook' => P2Flux_WC_Jobs::RECONCILE, 'order' => 4242, 'delay' => 0, 'time' => time() - 5, 'group' => 'p2flux', 'status' => 'running' ) );
+P2Flux_WC_Jobs::schedule( 'reconcile', 4242, 60 );
+$follow = array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) { return P2Flux_WC_Jobs::RECONCILE === $j['hook'] && 4242 === (int) $j['order'] && 'running' !== p2flux_test_job_status( $j ); } );
+check( 'a reconcile job asking for another attempt gets one', 1 === count( $follow ) );
+P2Flux_WC_Jobs::schedule( 'reconcile', 4242, 60 );
+check( 'and only one: a second request finds that pending job', 1 === count( array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) { return P2Flux_WC_Jobs::RECONCILE === $j['hook'] && 'running' !== p2flux_test_job_status( $j ); } ) ) );
+
 echo "\n{$checks} checks, {$failures} failures\n";
 if ( $failures ) {
 	exit( 1 );
