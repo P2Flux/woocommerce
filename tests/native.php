@@ -659,6 +659,17 @@ $found = array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j )
 check( 'after an update, a reconciling order without a job gets one, whatever its age', 1 === count( $found ) );
 P2Flux_WC_Jobs::after_update();
 check( 'and only one', 1 === count( array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) use ( $r1 ) { return P2Flux_WC_Jobs::RECONCILE === $j['hook'] && (int) $j['order'] === $r1->get_id(); } ) ) );
+$GLOBALS['p2flux_test_scheduled'] = array();
+$r1->paid = true;
+P2Flux_WC_Jobs::after_update();
+check( 'a paid order left marked reconciling gets none', 0 === count( array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) use ( $r1 ) { return P2Flux_WC_Jobs::RECONCILE === $j['hook'] && (int) $j['order'] === $r1->get_id(); } ) ) );
+$r1->paid = false;
+$status   = $r1->get_status();
+$r1->set_status( 'cancelled' );
+P2Flux_WC_Jobs::after_update();
+check( 'nor a cancelled one: whoever cancelled it decides', 0 === count( array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) use ( $r1 ) { return P2Flux_WC_Jobs::RECONCILE === $j['hook'] && (int) $j['order'] === $r1->get_id(); } ) ) );
+$r1->set_status( $status );
+$GLOBALS['p2flux_test_scheduled'] = array();
 // Hours later, past the sweep's one-hour margin: the whole timeline moves back, the order's due date with it.
 $anchor = time() - 2 * HOUR_IN_SECONDS - 10;
 P2Flux_WC_Auth_History::activate( $sub, array_merge( $auth, array( 'start' => $anchor, 'cap' => P2Flux_WC_Crypto::encrypt( 'p2s2.capability' ) ) ) );

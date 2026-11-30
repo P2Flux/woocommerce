@@ -70,6 +70,8 @@ class P2Flux_WC_Jobs {
 		$orders = wc_get_orders(
 			array(
 				'payment_method' => 'p2flux',
+				// As the daily sweep: an order someone cancelled or refunded is theirs to decide, not a job's.
+				'status'         => array( 'pending', 'on-hold', 'failed' ),
 				'limit'          => 500,
 				'return'         => 'ids',
 				'meta_query'     => array( array( 'key' => '_p2flux_reconciling', 'value' => '1' ) ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- once per plugin version.
@@ -77,7 +79,8 @@ class P2Flux_WC_Jobs {
 		);
 		$spread = 0;
 		foreach ( $orders as $order_id ) {
-			if ( 0 === self::pending_at( self::RECONCILE, array( (int) $order_id ) ) ) {
+			$order = wc_get_order( $order_id );
+			if ( $order && ! $order->is_paid() && 0 === self::pending_at( self::RECONCILE, array( (int) $order_id ) ) ) {
 				// Spread out: one API call each, and there may be many after a long-broken queue.
 				self::schedule( 'reconcile', $order_id, 10 * $spread++ );
 			}
