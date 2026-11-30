@@ -204,7 +204,11 @@ class P2Flux_WC_Webhook {
 		// was made for - exactly as the page would ask for it. Whatever it answers, the reference is stored: an
 		// approval that is not final yet is retried by the store's own schedule, not by P2Flux.
 		if ( P2Flux_WC_Auth_History::active( $subscription ) && ! $order->is_paid() ) {
-			P2Flux_WC_Charger::collect( P2Flux_WC_Subscriptions::ref( $subscription ), $order->get_id() );
+			$outcome = P2Flux_WC_Charger::collect( P2Flux_WC_Subscriptions::ref( $subscription ), $order->get_id() );
+			if ( 'busy' === $outcome['status'] ) {
+				// Another request is charging; if it dies before deciding, this retry still collects.
+				P2Flux_WC_Jobs::schedule( 'recharge', $order->get_id(), 60 );
+			}
 		}
 
 		return 200;

@@ -622,6 +622,15 @@ foreach ( p2flux_test_native_jobs( $sub->get_id() ) as $j ) {
 }
 check( 'one failed attempt, then the dunning ladder (no immediate second charge)', 1 === count( p2flux_test_calls( '/v1/charges' ) ), count( p2flux_test_calls( '/v1/charges' ) ) . ' charge calls' );
 
+echo "\nwebhook redelivery while the subscription lock is held: the first payment gets a retry\n";
+list( $sub, $parent, $auth ) = native_signup( 5 );   // authorization stored (as delivery #1 did), parent unpaid
+$held = P2Flux_WC_Lock::acquire( P2Flux_WC_Subscriptions::lock_key( $sub ) );   // delivery #1 died mid-collect
+p2flux_test_reset_calls();
+$code = P2Flux_WC_Webhook::apply( $sub, $parent, 'p2s2.capability' );
+$jobs = array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) use ( $parent ) { return P2Flux_WC_Jobs::RECHARGE === $j['hook'] && (int) $j['order'] === $parent->get_id(); } );
+check( 'a busy collect is answered 200 with a recharge job for the order', false !== $held && 200 === $code && 0 === count( p2flux_test_calls( '/v1/charges' ) ) && 1 === count( $jobs ) );
+P2Flux_WC_Lock::release( P2Flux_WC_Subscriptions::lock_key( $sub ), $held );
+
 echo "\n{$checks} checks, {$failures} failures\n";
 if ( $failures ) {
 	exit( 1 );
