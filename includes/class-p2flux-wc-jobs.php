@@ -366,7 +366,7 @@ class P2Flux_WC_Jobs {
 		$orders = wc_get_orders(
 			array(
 				'payment_method' => 'p2flux',
-				'status'         => array( 'pending', 'on-hold' ),
+				'status'         => array( 'pending', 'on-hold', 'failed' ),
 				'date_created'   => '>' . ( time() - 7 * DAY_IN_SECONDS ),
 				'limit'          => 50,
 				'return'         => 'ids',
@@ -383,7 +383,12 @@ class P2Flux_WC_Jobs {
 				self::schedule( 'reconcile', $order_id, 0 );
 				continue;
 			}
-			if ( ! empty( P2Flux_WC_Intents::recoverable( $order ) ) ) {
+			$retry = self::lost_retry( $order );
+			if ( null !== $retry ) {
+				self::schedule( 'recharge', $order_id, $retry );
+				continue;
+			}
+			if ( 'failed' !== $order->get_status() && ! empty( P2Flux_WC_Intents::recoverable( $order ) ) ) {
 				self::schedule( 'recover', $order_id, 0 );
 			}
 		}
@@ -411,6 +416,32 @@ class P2Flux_WC_Jobs {
 		if ( class_exists( 'P2Flux_WC_Native_Scheduler' ) ) {
 			P2Flux_WC_Native_Scheduler::sweep();
 		}
+	}
+
+	/**
+	 * A WooCommerce Subscriptions order whose retry job was lost: seconds until the retry, or null when
+	 * none is owed. Daily balance retries (dunning) keep their day; a transient retry runs now. The
+	 * charger decides again either way, and its own ladders stay bounded.
+	 *
+	 * @param WC_Order $order An unpaid order of the last week.
+	 * @return int|null
+	 */
+	private static function lost_retry( $order ) {
+		$subscription = P2Flux_WC_Subscriptions::for_order( $order );
+		if ( ! $subscription || P2Flux_WC_Subscriptions::is_native( $subscription ) || ! in_array( $subscription->get_status(), array( 'active', 'on-hold' ), true )
+			|| $order->is_paid() || '' === (string) $order->get_meta( '_p2flux_charge_attempts' ) || self::pending_at( self::RECHARGE, array( (int) $order->get_id() ) ) > 0 ) {
+			return null;
+		}
+
+		$collection = P2Flux_WC_Collection::get( $subscription );
+		if ( P2Flux_WC_Collection::DUNNING === $collection['state'] ) {
+			$owed = (int) $collection['renewal_order_id'] === (int) $order->get_id() && 'INSUFFICIENT_BALANCE' === $collection['reason']
+				&& P2Flux_WC_Collection::attempts( $subscription, 'dunning' ) < P2Flux_WC_Renewal::MAX_DUNNING;
+
+			return $owed ? max( 0, (int) $collection['since'] + P2Flux_WC_Renewal::DUNNING_DELAY - time() ) : null;
+		}
+
+		return P2Flux_WC_Collection::NORMAL === $collection['state'] && 'pending' === $order->get_status() ? 0 : null;
 	}
 
 	/**

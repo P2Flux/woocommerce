@@ -115,6 +115,22 @@ class P2Flux_WC_Native_Store {
 	}
 
 	/**
+	 * @param int $after Unix seconds.
+	 * @return array
+	 */
+	public static function rows_due_after( $after ) {
+		$at  = gmdate( 'Y-m-d H:i:s', (int) $after );
+		$out = array();
+		foreach ( $GLOBALS['p2flux_test_native_rows'] as $row ) {
+			if ( in_array( $row['status'], array( 'active', 'on-hold' ), true ) && ! empty( $row['next_payment_at'] ) && $row['next_payment_at'] > $at ) {
+				$out[] = $row;
+			}
+		}
+
+		return $out;
+	}
+
+	/**
 	 * Simulate another writer touching a row's meta between a read and a write.
 	 *
 	 * @param int      $id  Id.
@@ -321,6 +337,13 @@ function wc_get_orders( $args ) {
 	if ( isset( $args['meta_query'] ) ) {
 		foreach ( $GLOBALS['p2flux_test_orders'] as $order ) {
 			if ( (string) $order->get_meta( $args['meta_query'][0]['key'] ) === (string) $args['meta_query'][0]['value'] ) {
+				$out[] = $order->get_id();
+			}
+		}
+	}
+	if ( isset( $args['status'] ) && ! isset( $args['meta_query'] ) ) {
+		foreach ( $GLOBALS['p2flux_test_orders'] as $order ) {
+			if ( in_array( $order->get_status(), (array) $args['status'], true ) && 'p2flux' === $order->get_payment_method() ) {
 				$out[] = $order->get_id();
 			}
 		}

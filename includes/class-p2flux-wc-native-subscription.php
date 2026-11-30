@@ -220,6 +220,16 @@ class P2Flux_WC_Native_Subscription {
 	}
 
 	/**
+	 * Active and on-hold subscriptions whose next payment is after `$after`, soonest first (at most 200).
+	 *
+	 * @param int $after Unix seconds.
+	 * @return self[]
+	 */
+	public static function due_after( $after ) {
+		return array_map( static function ( $row ) { return new self( $row ); }, P2Flux_WC_Native_Store::rows_due_after( (int) $after ) );
+	}
+
+	/**
 	 * Write the row: changed columns, the whole meta document, one compare-and-set.
 	 *
 	 * @return bool Written.

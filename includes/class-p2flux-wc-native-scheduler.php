@@ -800,6 +800,11 @@ class P2Flux_WC_Native_Scheduler {
 			}
 			self::schedule_now( $subscription );
 		}
+
+		// Schedules not yet that late whose job was lost: schedule_next() adds one only where none is pending.
+		foreach ( P2Flux_WC_Native_Subscription::due_after( time() - HOUR_IN_SECONDS ) as $subscription ) {
+			self::schedule_next( $subscription );
+		}
 	}
 
 	/**

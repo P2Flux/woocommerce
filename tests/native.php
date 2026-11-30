@@ -29,6 +29,7 @@ require __DIR__ . '/../includes/class-p2flux-wc-native-scheduler.php';
 require_once dirname( __DIR__ ) . '/includes/class-p2flux-wc-native-emails.php';
 require __DIR__ . '/../includes/class-p2flux-wc-charger.php';
 require __DIR__ . '/../includes/class-p2flux-wc-jobs.php';
+require __DIR__ . '/../includes/class-p2flux-wc-intents.php';
 require __DIR__ . '/../includes/class-p2flux-wc-native-account.php';
 require __DIR__ . '/../includes/class-p2flux-wc-native-privacy.php';
 require_once __DIR__ . '/../includes/class-p2flux-wc-activation.php';
@@ -677,6 +678,55 @@ for ( $day = 0; $day < 2; $day++ ) {
 $sub = P2Flux_WC_Native_Subscription::load( $sub->get_id() );
 check( 'the schedule moved on: the current cycle was charged once and the next payment is in the future', 1 === count( p2flux_test_calls( '/v1/charges' ) ) && (int) $sub->get( 'cycle' ) >= 4 && $sub->timestamp( 'next_payment_at' ) > time(), 'cycle ' . (int) $sub->get( 'cycle' ) . ', charges ' . count( p2flux_test_calls( '/v1/charges' ) ) . ', next in ' . ( $sub->timestamp( 'next_payment_at' ) - time() ) );
 check( 'and the unresolved order is left reconciling and unpaid, not marked missed', wc_get_order( $r1->get_id() )->get_meta( '_p2flux_reconciling' ) && ! wc_get_order( $r1->get_id() )->is_paid() && ! wc_get_order( $r1->get_id() )->get_meta( P2Flux_WC_Native_Scheduler::MISSED_META ) );
+
+echo "\nthe daily sweep rebuilds lost retry and renewal jobs\n";
+/**
+ * A WooCommerce Subscriptions subscription with one renewal order, authorized one period ago.
+ *
+ * @param int $id Id.
+ * @return array
+ */
+function wcs_scenario( $id ) {
+	global $RECIPIENT;
+	$subscription = p2flux_test_register_subscription( new P2Flux_Test_Subscription( $id, 'active' ) );
+	$renewal      = p2flux_test_register_order( new P2Flux_Test_Order( $id + 1000, 'pending' ) );
+	$subscription->related = array( $renewal->get_id() );
+	$subscription->update_meta_data( '_p2flux_env', 'test' );
+	$subscription->update_meta_data( '_p2flux_rate', '1' );
+	P2Flux_WC_Gateway::$short = null;
+	P2Flux_WC_Auth_History::activate( $subscription, array( 'id' => '0x' . str_repeat( 'f' . ( $id % 10 ), 32 ), 'cap' => P2Flux_WC_Crypto::encrypt( 'p2s2.capability' ), 'environment' => 'test', 'recipient' => $RECIPIENT, 'units' => 12990000, 'period' => 2419200, 'start' => time() - 2419200 ) );
+
+	return array( $subscription, $renewal );
+}
+$recharge_jobs = static function ( $order ) {
+	return array_values( array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) use ( $order ) { return P2Flux_WC_Jobs::RECHARGE === $j['hook'] && (int) $j['order'] === $order->get_id(); } ) );
+};
+list( $wsub, $wren ) = wcs_scenario( 90001 );
+p2flux_test_respond( '/v1/charges', array( 'error' => 'INSUFFICIENT_BALANCE', 'action' => 'CUSTOMER_ACTION_REQUIRED' ), 400 );
+p2flux_test_reset_calls();
+P2Flux_WC_Charger::collect( 'wcs:90001', $wren->get_id() );
+check( 'a WCS renewal in dunning: failed, with a retry a day later', 'failed' === $wren->get_status() && 1 === count( $recharge_jobs( $wren ) ) );
+$GLOBALS['p2flux_test_scheduled'] = array();   // lost with a database restore
+P2Flux_WC_Jobs::sweep();
+$jobs = $recharge_jobs( $wren );
+check( 'the sweep gives the dunning renewal its retry back, still about a day out', 1 === count( $jobs ) && $jobs[0]['delay'] > DAY_IN_SECONDS - 120, count( $jobs ) ? (string) $jobs[0]['delay'] : 'none' );
+P2Flux_WC_Gateway::$short = null;
+list( $tsub, $tren ) = wcs_scenario( 90002 );
+p2flux_test_respond( '/v1/charges', array( 'error' => 'RPC_UNAVAILABLE', 'action' => 'RETRY_LATER' ), 503 );
+P2Flux_WC_Charger::collect( 'wcs:90002', $tren->get_id() );
+check( 'a WCS renewal in transient retry: pending, with a retry', 'pending' === $tren->get_status() && 1 === count( $recharge_jobs( $tren ) ) );
+$GLOBALS['p2flux_test_scheduled'] = array();
+P2Flux_WC_Jobs::sweep();
+check( 'the sweep gives the transient retry back', 1 === count( $recharge_jobs( $tren ) ) );
+P2Flux_WC_Jobs::sweep();
+check( 'once', 1 === count( $recharge_jobs( $tren ) ) && 1 === count( $recharge_jobs( $wren ) ) );
+list( $sub, $parent, $auth ) = native_signup( 5 );
+p2flux_test_respond( '/v1/charges', array( 'status' => 'CHARGED', 'ok' => true, 'action' => 'SUCCESS', 'tx_hash' => '0x' . str_repeat( 'a7', 32 ), 'period_index' => 0 ) );
+list( , $sub ) = collect( $sub, $parent->get_id() );
+check( 'an active native subscription has its next renewal job', 'active' === $sub->get_status() && 1 === count( p2flux_test_native_jobs( $sub->get_id() ) ) );
+$GLOBALS['p2flux_test_scheduled'] = array();
+P2Flux_WC_Native_Scheduler::sweep();
+check( 'a lost next-renewal job, not yet due, is rebuilt by the sweep', 1 === count( p2flux_test_native_jobs( $sub->get_id() ) ) );
 
 echo "\n{$checks} checks, {$failures} failures\n";
 if ( $failures ) {

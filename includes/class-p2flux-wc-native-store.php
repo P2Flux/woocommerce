@@ -129,4 +129,25 @@ class P2Flux_WC_Native_Store {
 
 		return $rows ? $rows : array();
 	}
+
+	/**
+	 * Active and on-hold rows whose next payment is after a moment, soonest first.
+	 *
+	 * @param int $after Unix seconds.
+	 * @return array<int,array<string,mixed>>
+	 */
+	public static function rows_due_after( $after ) {
+		global $wpdb;
+
+		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the plugin's own table; a ledger read live, never from cache.
+			$wpdb->prepare(
+				"SELECT * FROM %i WHERE status IN ('active','on-hold') AND next_payment_at > %s ORDER BY next_payment_at ASC LIMIT 200",
+				P2Flux_WC_Native_Subscription::table(),
+				gmdate( 'Y-m-d H:i:s', (int) $after )
+			),
+			ARRAY_A
+		);
+
+		return $rows ? $rows : array();
+	}
 }
