@@ -172,17 +172,33 @@ class P2Flux_WC_Webhook {
 			self::answer( 200 );
 		}
 
+		$status = self::apply( $subscription, $order, $data['subscription'] );
+		self::answer( $status );
+	}
+
+	/**
+	 * Store what the event carries and collect what the order is owed. The HTTP status to answer.
+	 *
+	 * @param object   $subscription The subscription the order belongs to.
+	 * @param WC_Order $order        The order named in the webhook address.
+	 * @param string   $capability   The subscription reference the event carries.
+	 * @return int
+	 */
+	public static function apply( $subscription, $order, $capability ) {
 		$pending = P2Flux_WC_Auth_History::pending( $subscription );
 		if ( $pending ) {
 			// The same door the pay page's hand-off comes through: terms and salt of THIS order's setup, or nothing.
-			$stored = P2Flux_WC_Activation::store( $subscription, $order, $data['subscription'] );
+			$stored = P2Flux_WC_Activation::store( $subscription, $order, $capability );
 			if ( is_wp_error( $stored ) ) {
 				$code = $stored->get_error_code();
 				P2Flux_WC_Logger::log( 'subscription webhook not applied', array( 'order' => $order->get_id(), 'code' => $code ) );
 				// Somebody else is storing it right now, or the store cannot keep it yet: P2Flux sends it again.
-				self::answer( in_array( $code, array( 'INVALID_SUBSCRIPTION', 'ENCRYPTION_UNAVAILABLE' ), true ) ? 503 : 200 );
+				return in_array( $code, array( 'INVALID_SUBSCRIPTION', 'ENCRYPTION_UNAVAILABLE' ), true ) ? 503 : 200;
 			}
 		}
+
+		// Stored on a fresh copy under the lock: this one still predates it, and would find no authorization.
+		$subscription = P2Flux_WC_Subscriptions::load( P2Flux_WC_Subscriptions::ref( $subscription ) ) ?: $subscription;
 
 		// What this order is owed - the first payment of a signup, or the outstanding renewal a re-authorization
 		// was made for - exactly as the page would ask for it. Whatever it answers, the reference is stored: an
@@ -191,7 +207,7 @@ class P2Flux_WC_Webhook {
 			P2Flux_WC_Charger::collect( P2Flux_WC_Subscriptions::ref( $subscription ), $order->get_id() );
 		}
 
-		self::answer( 200 );
+		return 200;
 	}
 
 	/**

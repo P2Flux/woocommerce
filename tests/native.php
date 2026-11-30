@@ -31,6 +31,8 @@ require __DIR__ . '/../includes/class-p2flux-wc-charger.php';
 require __DIR__ . '/../includes/class-p2flux-wc-jobs.php';
 require __DIR__ . '/../includes/class-p2flux-wc-native-account.php';
 require __DIR__ . '/../includes/class-p2flux-wc-native-privacy.php';
+require_once __DIR__ . '/../includes/class-p2flux-wc-activation.php';
+require_once __DIR__ . '/../includes/class-p2flux-wc-webhook.php';
 
 $failures = 0;
 $checks   = 0;
@@ -550,6 +552,30 @@ $follow = array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j 
 check( 'a reconcile job asking for another attempt gets one', 1 === count( $follow ) );
 P2Flux_WC_Jobs::schedule( 'reconcile', 4242, 60 );
 check( 'and only one: a second request finds that pending job', 1 === count( array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) { return P2Flux_WC_Jobs::RECONCILE === $j['hook'] && 'running' !== p2flux_test_job_status( $j ); } ) ) );
+
+echo "\nwebhook: a subscription signed on a phone is activated and its first payment collected\n";
+// Found on Base Sepolia (1.4.0 release test, order 26): the signed webhook stored the authorization, then the
+// receiver looked for it on the subscription it had loaded BEFORE storing, found none, and never collected.
+$wparent        = p2flux_test_register_order( new P2Flux_Test_Native_Order( $GLOBALS['p2flux_test_next_order']++, 'pending' ) );
+$wparent->total = '10.00';
+$wsub           = P2Flux_WC_Native_Subscription::create( array( 'user_id' => 1, 'product_id' => 77, 'parent_order_id' => $wparent->get_id(), 'amount_units' => 10000000, 'amount_display' => '10.000000', 'product_name' => 'Test plan', 'interval_type' => 'day', 'env' => 'test', 'recipient' => $RECIPIENT ) );
+$wparent->update_meta_data( P2Flux_WC_Subscriptions::NATIVE_META, $wsub->get_id() );
+$wparent->update_meta_data( '_p2flux_env', 'test' );
+$wparent->update_meta_data( '_p2flux_rate', '1' );
+$wsub->update_meta_data( '_p2flux_env', 'test' );
+$wsub->update_meta_data( '_p2flux_rate', '1' );
+$wsub->save();
+P2Flux_WC_Gateway::$short = 60;
+P2Flux_WC_Auth_History::set_pending( $wsub, array( 'purpose' => 'initial', 'setup_token' => 'p2setup2.phone', 'salt' => '77', 'expires' => time() + 600, 'units' => 10000000, 'period' => 60, 'recipient' => $RECIPIENT, 'environment' => 'test', 'order_id' => $wparent->get_id(), 'allowance' => 'unlimited', 'contract_version' => 2 ) );
+p2flux_test_respond( '/v1/subscriptions/status', array( 'subscription_id' => '0x' . str_repeat( 'ab', 32 ), 'terms' => array( 'recipient' => $RECIPIENT, 'amount_units' => '10000000', 'period' => 60, 'start' => time() - 5, 'end' => 0, 'salt' => '77' ) ) );
+p2flux_test_respond( '/v1/charges', array( 'status' => 'CHARGED', 'ok' => true, 'action' => 'SUCCESS', 'tx_hash' => '0x' . str_repeat( 'd4', 32 ), 'period_index' => 0 ) );
+p2flux_test_reset_calls();
+$code = P2Flux_WC_Webhook::apply( P2Flux_WC_Native_Subscription::load( $wsub->get_id() ), $wparent, 'p2s2.phone' );
+$wsub = P2Flux_WC_Native_Subscription::load( $wsub->get_id() );
+check( 'answered 200 and the authorization is stored', 200 === $code && null !== P2Flux_WC_Auth_History::active( $wsub ) );
+check( 'the first payment is collected from the webhook alone', 1 === count( p2flux_test_calls( '/v1/charges' ) ) && wc_get_order( $wparent->get_id() )->is_paid() && 'active' === $wsub->get_status() );
+$code = P2Flux_WC_Webhook::apply( P2Flux_WC_Native_Subscription::load( $wsub->get_id() ), wc_get_order( $wparent->get_id() ), 'p2s2.phone' );
+check( 'a repeated delivery charges nothing more', 200 === $code && 1 === count( p2flux_test_calls( '/v1/charges' ) ) );
 
 echo "\n{$checks} checks, {$failures} failures\n";
 if ( $failures ) {
