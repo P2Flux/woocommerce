@@ -256,7 +256,8 @@ class P2Flux_WC_Account {
 					// The same allowance shape the customer signed up with: a re-authorization changes the
 					// amount, not the terms around it.
 					'allowance' => P2Flux_WC_Money::allowance_term( isset( $active['allowance'] ) ? (string) $active['allowance'] : ( isset( $settings['allowance'] ) ? (string) $settings['allowance'] : 'unlimited' ) ),
-				);
+				// A new signature is a new subscription: it moves to the current contracts.
+				) + P2Flux_WC_Client::setup_version_term( $units );
 			$renewal      = (int) $collection['renewal_order_id'] ? wc_get_order( (int) $collection['renewal_order_id'] ) : null;
 			// With the outstanding renewal order to hang it on, the store is told of the signature by P2Flux's server
 			// too (a customer who signs on their phone); without one, the window's own hand-off as before.
@@ -282,6 +283,7 @@ class P2Flux_WC_Account {
 				'order_id'         => (int) $collection['renewal_order_id'],
 				'replaces_auth_id' => (string) $active['id'],
 				'allowance'        => isset( $active['allowance'] ) ? (string) $active['allowance'] : 'unlimited',
+				'contract_version' => P2Flux_WC_Client::version_of( $setup ),
 			)
 		);
 

@@ -41,6 +41,17 @@ class P2Flux_WC_Client {
 	const TIMEOUT = 25;
 
 	/**
+	 * The P2Flux contracts new payments and new subscriptions are created on (contracts v2, live on
+	 * Base since 27 November 2026). What already exists keeps its own: an intent, and above all a
+	 * signed subscription, is bound to the contract it was made for. Records from before 1.4.0 carry
+	 * no version and are v1.
+	 */
+	const CONTRACT_VERSION = 2;
+
+	/** RecurringV2 refuses a subscription under 1 USDC a period; such a new subscription stays on v1. */
+	const V2_MIN_RECURRING_UNITS = 1000000;
+
+	/**
 	 * API base for an environment.
 	 *
 	 * @param string $environment TEST | LIVE.
@@ -129,6 +140,39 @@ class P2Flux_WC_Client {
 	}
 
 	/**
+	 * The `contract_version` term for a NEW subscription setup of this amount: contracts v2 from
+	 * 1 USDC a period, else nothing (v1, exactly what 1.3 sent).
+	 *
+	 * @param int $units Amount per period in micro-USDC.
+	 * @return array<string,int>
+	 */
+	public static function setup_version_term( $units ) {
+		return (int) $units >= self::V2_MIN_RECURRING_UNITS ? array( 'contract_version' => self::CONTRACT_VERSION ) : array();
+	}
+
+	/**
+	 * The contract version an API answer (a created payment or subscription setup) was made on. Only
+	 * v2 answers name one.
+	 *
+	 * @param mixed $answer Decoded answer.
+	 * @return int 1 | 2.
+	 */
+	public static function version_of( $answer ) {
+		return is_array( $answer ) && isset( $answer['contract_version'] ) && 2 === (int) $answer['contract_version'] ? 2 : 1;
+	}
+
+	/**
+	 * The contract version of a stored record (an intent, a setup, an authorization). Records written
+	 * before 1.4.0 have none: they are v1.
+	 *
+	 * @param mixed $record Stored record.
+	 * @return int 1 | 2.
+	 */
+	public static function stored_version( $record ) {
+		return is_array( $record ) && isset( $record['contract_version'] ) && 2 === (int) $record['contract_version'] ? 2 : 1;
+	}
+
+	/**
 	 * The WordPress HTTP transport the SDK calls.
 	 *
 	 * @return callable
@@ -141,7 +185,7 @@ class P2Flux_WC_Client {
 		 */
 		$override = apply_filters( 'p2flux_wc_transport', null );
 
-		return self::merchant_ref_fallback( is_callable( $override ) ? $override : self::wp_transport() );
+		return self::merchant_ref_fallback( self::contract_v2_fallback( is_callable( $override ) ? $override : self::wp_transport() ) );
 	}
 
 	/**
@@ -204,6 +248,27 @@ class P2Flux_WC_Client {
 				if ( $status >= 200 && $status < 300 ) {
 					set_transient( $memo, 1, HOUR_IN_SECONDS );
 				}
+			}
+
+			return $answer;
+		};
+	}
+
+	/**
+	 * A deployment without contracts v2 refuses `contract_version: 2` (400, reason
+	 * CONTRACTS_V2_UNAVAILABLE) and created nothing; the request is sent once more on v1, so a
+	 * customer can still pay. The answer then names no version, and the record says v1.
+	 *
+	 * @param callable $send Transport.
+	 * @return callable
+	 */
+	private static function contract_v2_fallback( callable $send ) {
+		return static function ( $url, $payload, $timeout ) use ( $send ) {
+			$answer = $send( $url, $payload, $timeout );
+			if ( is_array( $payload ) && isset( $payload['contract_version'] ) && 2 === (int) $payload['contract_version']
+				&& 400 === (int) $answer[0] && isset( $answer[1]['reason'] ) && 'CONTRACTS_V2_UNAVAILABLE' === $answer[1]['reason'] ) {
+				unset( $payload['contract_version'] );
+				$answer = $send( $url, $payload, $timeout );
 			}
 
 			return $answer;

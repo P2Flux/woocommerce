@@ -104,6 +104,9 @@ class P2Flux_WC_Sponsorship {
 	 * come out of the amount, so an amount that cannot cover them leaves the merchant nothing and is
 	 * refused. With the fixed fee at 0.10 USDC, 0.101011 is the smallest sponsorable amount.
 	 *
+	 * shortcut: capabilities reports the v1 fixed fee (0.10); v2 intents pay 0.05, so amounts between
+	 * about 0.051 and 0.101 USDC are offered native only. Use a v2 fee once capabilities states one.
+	 *
 	 * @param string $environment P2Flux_WC_Client::TEST | LIVE.
 	 * @param int    $units       Amount in micro-USDC.
 	 * @return bool

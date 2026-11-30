@@ -159,8 +159,8 @@ class P2Flux_WC_Payments {
 
 		try {
 			try {
-				// A native create is exactly what 1.0.0 sent: the mode field only when sponsored.
-				$created = $client->createPayment( P2Flux_WC_Sponsorship::SPONSORED === $mode ? $terms + array( 'gas_payment_mode' => 'payment_token' ) : $terms + self::private_terms( $context, $mode ) );
+				// The mode field only when sponsored (native is the API's default).
+				$created = $client->createPayment( $terms + self::mode_terms( $context, $mode ) );
 			} catch ( \P2FluxWC\Vendor\P2Flux\P2FluxException $e ) {
 				if ( P2Flux_WC_Sponsorship::SPONSORED !== $mode
 					|| ( 0 !== strpos( $e->status, 'PAYMENT_TOKEN_GAS' ) && 'AMOUNT_OUT_OF_BOUNDS' !== $e->status ) ) {
@@ -169,7 +169,7 @@ class P2Flux_WC_Payments {
 				P2Flux_WC_Logger::log( 'sponsored intent refused, minting a native one', array( 'order' => $order->get_id(), 'error' => $e->status ) );
 				P2Flux_WC_Sponsorship::mark_unavailable( $context['environment'] );
 				$mode    = P2Flux_WC_Sponsorship::NATIVE;
-				$created = $client->createPayment( $terms + self::private_terms( $context, $mode ) );
+				$created = $client->createPayment( $terms + self::mode_terms( $context, $mode ) );
 			}
 		} catch ( \Exception $e ) {
 			P2Flux_WC_Logger::error( 'could not create a payment intent', array( 'order' => $order->get_id(), 'error' => $e->getMessage() ) );
@@ -193,6 +193,8 @@ class P2Flux_WC_Payments {
 			'expires'     => isset( $created['expires_at'] ) ? (int) $created['expires_at'] : time() + HOUR_IN_SECONDS,
 			'mode'        => $mode,
 			'private'     => self::private_for( $context, $mode ),
+			// What P2Flux made it on: a fallback to v1 (a deployment without v2) is recorded as v1.
+			'contract_version' => P2Flux_WC_Client::version_of( $created ),
 		);
 
 		P2Flux_WC_Intents::add( $order, $intent );
@@ -482,6 +484,7 @@ class P2Flux_WC_Payments {
 
 		$order->update_meta_data( '_p2flux_tx_hash', $hash );
 		$order->update_meta_data( '_p2flux_settled_intent', $intent );
+		$order->update_meta_data( '_p2flux_contract_version', P2Flux_WC_Client::stored_version( P2Flux_WC_Intents::find( $order, $intent ) ) );
 		$order->update_meta_data( '_p2flux_paid_units', (int) $paid_units );
 		$order->add_order_note(
 			sprintf(
@@ -579,14 +582,25 @@ class P2Flux_WC_Payments {
 	}
 
 	/**
-	 * The create terms for the private option.
+	 * The create terms that depend on the gas mode: `gas_payment_mode` when sponsored, the private
+	 * option when offered, and the contract version. A private (Hinkal) intent stays on v1: P2Flux
+	 * refuses `private_payment` with contract_version 2 for now. The one-time fee is 1% on both.
 	 *
 	 * @param array  $context ensure_intent() context, with `private`.
 	 * @param string $mode    Gas mode of the intent.
-	 * @return array<string,string>
+	 * @return array<string,string|int>
 	 */
-	private static function private_terms( array $context, $mode ) {
-		return self::private_for( $context, $mode ) ? array( 'private_payment' => 'hinkal' ) : array();
+	private static function mode_terms( array $context, $mode ) {
+		if ( P2Flux_WC_Sponsorship::SPONSORED === $mode ) {
+			return array(
+				'gas_payment_mode' => 'payment_token',
+				'contract_version' => P2Flux_WC_Client::CONTRACT_VERSION,
+			);
+		}
+
+		return self::private_for( $context, $mode )
+			? array( 'private_payment' => 'hinkal' )
+			: array( 'contract_version' => P2Flux_WC_Client::CONTRACT_VERSION );
 	}
 
 	/**

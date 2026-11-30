@@ -84,6 +84,13 @@ class P2Flux_WC_Admin {
 		if ( '' !== (string) $period ) {
 			echo '<dt>' . esc_html__( 'Billing period', 'p2flux-for-woocommerce' ) . '</dt><dd>' . esc_html( (string) (int) $period ) . '</dd>';
 		}
+		if ( $units > 0 ) {
+			// An order from before 1.4.0 has no version: it was paid on v1.
+			$version = 2 === (int) $order->get_meta( '_p2flux_contract_version' ) ? 2 : 1;
+			$fees    = P2Flux_WC_Money::fee_text( $version, '' !== (string) $period, P2Flux_WC_Sponsorship::SPONSORED === $order->get_meta( '_p2flux_gas_mode' ) );
+			/* translators: 1: fee terms such as "1%", 2: contract version number. */
+			echo '<dt>' . esc_html__( 'Fees', 'p2flux-for-woocommerce' ) . '</dt><dd>' . esc_html( sprintf( __( '%1$s (contracts v%2$d)', 'p2flux-for-woocommerce' ), $fees, $version ) ) . '</dd>';
+		}
 		if ( P2Flux_WC_Refunds::REFUNDED === $refund['status'] ) {
 			echo '<dt>' . esc_html__( 'Refund', 'p2flux-for-woocommerce' ) . '</dt><dd><span class="p2flux-box__pill p2flux-box__pill--refunded">' . esc_html__( 'Refunded in USDC', 'p2flux-for-woocommerce' ) . '</span></dd>';
 		}

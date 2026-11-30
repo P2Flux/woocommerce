@@ -99,6 +99,8 @@ class P2Flux_WC_Activation {
 						'salt'        => (string) $terms['salt'],
 						'activated_order' => $order->get_id(),
 						'allowance'   => isset( $pending['allowance'] ) ? (string) $pending['allowance'] : 'unlimited',
+						// Fixed by the signature: renewals and refunds of this authorization stay on it.
+						'contract_version' => P2Flux_WC_Client::stored_version( $pending ),
 					),
 					isset( $pending['replaces_auth_id'] ) ? $pending['replaces_auth_id'] : null
 				);

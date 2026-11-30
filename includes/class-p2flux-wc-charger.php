@@ -200,6 +200,9 @@ class P2Flux_WC_Charger {
 
 		// What we know before sending: the attempt time, which becomes the hint that lets a later
 		// recovery find the settlement in one query instead of searching a whole period.
+		// The renewal is collected on the contracts the customer signed - the capability decides that,
+		// nothing here can change it - and the order says which, for its fees (saved with the attempt).
+		$order->update_meta_data( '_p2flux_contract_version', P2Flux_WC_Client::stored_version( $authorization ) );
 		self::record_attempt( $order, $authorization['id'], $period );
 		P2Flux_WC_Periods::set_state( $authorization['id'], $period, P2Flux_WC_Periods::CHARGING, array( 'order_id' => $order_id ) );
 

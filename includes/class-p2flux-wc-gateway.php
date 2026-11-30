@@ -105,7 +105,7 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 				'type'        => 'checkbox',
 				'label'       => __( 'Let customers pay the network fee in USDC, so they need no ETH', 'p2flux-for-woocommerce' ),
 				'default'     => 'yes',
-				'description' => __( 'Each payment made this way costs you an additional fixed 0.10 USDC on top of the 1% fee: that network fee comes out of the amount you receive. Customers can still choose to pay the network fee in ETH themselves. Subscriptions are not affected.', 'p2flux-for-woocommerce' ),
+				'description' => __( 'Each payment made this way costs you an additional fixed 0.05 USDC on top of the 1% fee: that network fee comes out of the amount you receive. Customers can still choose to pay the network fee in ETH themselves. Subscriptions are not affected.', 'p2flux-for-woocommerce' ),
 			),
 			'private_payment' => array(
 				'title'       => __( 'Private payments', 'p2flux-for-woocommerce' ),
@@ -433,7 +433,7 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 			'amount'    => P2Flux_WC_Money::format( $units ),
 			'period'    => $period,
 			'allowance' => P2Flux_WC_Money::allowance_term( (string) $this->get_option( 'allowance', 'unlimited' ) ),
-		);
+		) + P2Flux_WC_Client::setup_version_term( $units );
 		// The signup order's number; each renewal charge later carries its own (P2Flux_WC_Charger).
 		$merchant_ref = P2Flux_WC_Client::merchant_ref( $order );
 		if ( null !== $merchant_ref ) {
@@ -459,6 +459,7 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 			'recipient'    => $recipient,
 			'environment'  => $environment,
 			'order_id'     => $order->get_id(),
+			'contract_version' => P2Flux_WC_Client::version_of( $setup ),
 		);
 
 		P2Flux_WC_Auth_History::set_pending( $subscription, $record );
@@ -474,6 +475,7 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		$order->update_meta_data( '_p2flux_recipient', $recipient );
 		$order->update_meta_data( '_p2flux_units', $units );
 		$order->update_meta_data( '_p2flux_rate', $rate );
+		$order->update_meta_data( '_p2flux_contract_version', $record['contract_version'] );
 		$order->save();
 
 		return $record;

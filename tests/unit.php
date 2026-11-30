@@ -13,6 +13,10 @@
  */
 
 require __DIR__ . '/shims.php';
+// The fee text is translatable; untranslated here, as fakes.php does for the other suites.
+function __( $text, $domain = '' ) {
+	return $text;
+}
 require __DIR__ . '/../includes/class-p2flux-wc-money.php';
 require __DIR__ . '/../includes/class-p2flux-wc-calendar.php';
 require __DIR__ . '/../includes/class-p2flux-wc-crypto.php';
@@ -361,6 +365,14 @@ check( 'a setup past that point is not offered again', null === ( static functio
 	P2Flux_WC_Auth_History::set_pending( $s, array( 'purpose' => 'initial', 'setup_token' => 'p2setup2.x', 'salt' => '1', 'expires' => $now - 1, 'units' => 1, 'period' => 1 ) );
 	return P2Flux_WC_Auth_History::pending( $s );
 } )() );
+
+echo "\nfee text per contract version\n";
+check( 'v1 subscription: 2% + 0.10 USDC', '2% + 0.10 USDC per payment' === P2Flux_WC_Money::fee_text( 1, true ) );
+check( 'v2 subscription: 1.5% + 0.05 USDC', '1.5% + 0.05 USDC per payment' === P2Flux_WC_Money::fee_text( 2, true ) );
+check( 'one-time, network fee in ETH: 1% on both', '1%' === P2Flux_WC_Money::fee_text( 1, false ) && '1%' === P2Flux_WC_Money::fee_text( 2, false ) );
+check( 'v1 sponsored one-time: 1% + 0.10 USDC', '1% + 0.10 USDC network fee' === P2Flux_WC_Money::fee_text( 1, false, true ) );
+check( 'v2 sponsored one-time: 1% + 0.05 USDC', '1% + 0.05 USDC network fee' === P2Flux_WC_Money::fee_text( 2, false, true ) );
+check( 'an unknown version reads as v1', '2% + 0.10 USDC per payment' === P2Flux_WC_Money::fee_text( '', true ) );
 
 echo "\n";
 echo 0 === $failures

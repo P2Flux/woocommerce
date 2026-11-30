@@ -27,8 +27,9 @@ class P2Flux_WC_Money {
 	/**
 	 * Smallest recurring amount the CONTRACT accepts.
 	 *
-	 * Below this the 2% fee plus the fixed 0.10 network fee would leave the seller nothing, and
-	 * `charge()` reverts with AmountTooSmall - so the gateway refuses the sale rather than selling a
+	 * Below this the v1 2% fee plus the fixed 0.10 network fee would leave the seller nothing, and
+	 * `charge()` reverts with AmountTooSmall (a new subscription under 1 USDC stays on v1, see
+	 * P2Flux_WC_Client::setup_version_term) - so the gateway refuses the sale rather than selling a
 	 * subscription that can never collect.
 	 */
 	const MIN_RECURRING_UNITS = 102041;
@@ -253,5 +254,27 @@ class P2Flux_WC_Money {
 		}
 
 		return true;
+	}
+
+	/**
+	 * The standard P2Flux fees for a payment, by the contracts it was made on. The merchant pays them
+	 * out of the amount. v2 fees are read from P2Flux's on-chain fee registry, so a partner rate or a
+	 * scheduled change (announced 48 hours ahead) can differ from this text.
+	 *
+	 * @param int  $version   Contract version, 1 | 2 (records from before 1.4.0 are 1).
+	 * @param bool $recurring A subscription payment (signup or renewal).
+	 * @param bool $sponsored A one-time payment whose network fee the customer paid in USDC.
+	 * @return string
+	 */
+	public static function fee_text( $version, $recurring, $sponsored = false ) {
+		$v2 = 2 === (int) $version;
+		if ( $recurring ) {
+			return $v2 ? __( '1.5% + 0.05 USDC per payment', 'p2flux-for-woocommerce' ) : __( '2% + 0.10 USDC per payment', 'p2flux-for-woocommerce' );
+		}
+		if ( ! $sponsored ) {
+			return __( '1%', 'p2flux-for-woocommerce' );
+		}
+
+		return $v2 ? __( '1% + 0.05 USDC network fee', 'p2flux-for-woocommerce' ) : __( '1% + 0.10 USDC network fee', 'p2flux-for-woocommerce' );
 	}
 }

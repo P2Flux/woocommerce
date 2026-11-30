@@ -564,7 +564,7 @@ respond_create();
 p2flux_test_reset_calls();
 $intent = P2Flux_WC_Payments::ensure_intent( new_order( 620 ), context() );
 check( 'no capabilities call', 0 === count( p2flux_test_calls( '/v1/capabilities' ) ) );
-check( 'the create payload is recipient, amount and the order number only', array( 'recipient', 'amount', 'merchant_ref' ) === array_keys( last_create() ) && 'native' === $intent['mode'] );
+check( 'the create payload is recipient, amount, the order number and the contract version only', array( 'recipient', 'amount', 'merchant_ref', 'contract_version' ) === array_keys( last_create() ) && 'native' === $intent['mode'] );
 update_option( 'woocommerce_p2flux_settings', array( 'environment' => 'test' ) );
 check( 'a settings array without the key (an upgraded 1.0.0 install) is off', ! P2Flux_WC_Sponsorship::enabled() );
 
@@ -932,6 +932,75 @@ check( 'a refused refund is an error', is_wp_error( P2Flux_WC_Refunds::verify( $
 p2flux_test_respond( '/v1/refunds/verify', array( 'valid' => false, 'code' => 'REFUND_RECIPIENT_MISMATCH' ) );
 check( 'an unmatched transfer is an error', is_wp_error( P2Flux_WC_Refunds::verify( $order, tx( 52 ) ) ) );
 check( 'and neither records a WooCommerce refund', 1 === count( $GLOBALS['wc_refunds'] ) && P2Flux_WC_Refunds::REFUNDED !== P2Flux_WC_Refunds::state( $order )['status'] );
+
+echo "\ncontracts v2: new payments are created on v2, what exists keeps its version\n";
+/** A create stub that answers like the API: contract_version and fees only for a v2 request. */
+function respond_create_versioned() {
+	p2flux_test_respond(
+		'/v1/payments',
+		static function ( $payload ) {
+			$v2 = 2 === ( $payload['contract_version'] ?? null );
+			return array( 200, array( 'intent' => 'p2f1.k1.v-' . ( ++$GLOBALS['minted'] ) . '.mac', 'reference' => '0x' . str_repeat( 'cd', 32 ), 'expires_at' => time() + 3600 ) + ( $v2 ? array( 'contract_version' => 2, 'fees' => array( 'payment_fee_units' => '129900', 'fixed_network_fee_units' => '0', 'merchant_net_units' => '12860100', 'fee_bps' => 100 ) ) : array() ) );
+		}
+	);
+}
+sponsorship( false );
+respond_create_versioned();
+p2flux_test_reset_calls();
+$order  = new_order( 950 );
+$intent = P2Flux_WC_Payments::ensure_intent( $order, context() );
+check( 'a new one-time payment sends contract_version 2', 2 === ( last_create()['contract_version'] ?? null ) && ! array_key_exists( 'gas_payment_mode', last_create() ) );
+check( 'and the intent records v2', 2 === $intent['contract_version'] );
+p2flux_test_respond( '/v1/payments/verify', array_merge( verdict( 60 ), array( 'gas_payment_mode' => 'native' ) ) );
+P2Flux_WC_Payments::verify( $order, $intent['intent'], tx( 60 ) );
+check( 'the paid order records contract version 2', $order->is_paid() && 2 === $order->get_meta( '_p2flux_contract_version' ) );
+
+sponsorship( true );
+caps();
+respond_create_versioned();
+p2flux_test_reset_calls();
+$intent = P2Flux_WC_Payments::ensure_intent( new_order( 951 ), context() );
+check( 'a new sponsored payment sends contract_version 2 with payment_token', 'sponsored' === $intent['mode'] && 2 === ( last_create()['contract_version'] ?? null ) && 'payment_token' === ( last_create()['gas_payment_mode'] ?? null ) );
+
+update_option( 'woocommerce_p2flux_settings', array( 'environment' => 'mainnet', 'sponsored' => 'no', 'private_payment' => 'yes' ) );
+respond_create_versioned();
+p2flux_test_reset_calls();
+$intent = P2Flux_WC_Payments::ensure_intent( new_order( 952 ), array_merge( context(), array( 'environment' => 'mainnet' ) ) );
+check( 'a private (Hinkal) intent stays on v1: no contract_version (P2Flux refuses it with private_payment)', 'hinkal' === ( last_create()['private_payment'] ?? null ) && ! array_key_exists( 'contract_version', last_create() ) && 1 === $intent['contract_version'] );
+update_option( 'woocommerce_p2flux_settings', array( 'environment' => 'test' ) );
+
+// An order created by 1.3.1: its intent has no version. It is reused as it is, never re-minted on v2.
+sponsorship( false );
+$order = new_order( 953 );
+foreach ( array( '_p2flux_env' => 'test', '_p2flux_recipient' => MERCHANT, '_p2flux_units' => PRICE, '_p2flux_rate' => '1' ) as $key => $value ) {
+	$order->update_meta_data( $key, $value );
+}
+P2Flux_WC_Intents::add( $order, array( 'intent' => 'p2f1.k1.old-v1.mac', 'reference' => '', 'units' => PRICE, 'recipient' => MERCHANT, 'environment' => 'test', 'expires' => time() + 3600, 'mode' => 'native', 'private' => false ) );
+respond_create_versioned();
+p2flux_test_reset_calls();
+$intent = P2Flux_WC_Payments::ensure_intent( $order, context() );
+check( 'an order from before 1.4.0 keeps its v1 intent (nothing new is created)', 'p2f1.k1.old-v1.mac' === $intent['intent'] && 0 === count( p2flux_test_calls( '/v1/payments' ) ) && 1 === P2Flux_WC_Client::stored_version( $intent ) );
+p2flux_test_respond( '/v1/payments/verify', array_merge( verdict( 61 ), array( 'gas_payment_mode' => 'native' ) ) );
+P2Flux_WC_Payments::verify( $order, $intent['intent'], tx( 61 ) );
+check( 'and the paid order records v1', $order->is_paid() && 1 === $order->get_meta( '_p2flux_contract_version' ) );
+
+// A deployment without contracts v2 refuses the field with a reason; the payment is made on v1.
+p2flux_test_respond(
+	'/v1/payments',
+	static function ( $payload ) {
+		return isset( $payload['contract_version'] )
+			? array( 400, array( 'error' => 'INVALID_REQUEST', 'action' => 'FIX_REQUEST', 'reason' => 'CONTRACTS_V2_UNAVAILABLE' ) )
+			: array( 200, array( 'intent' => 'p2f1.k1.fallback-' . ( ++$GLOBALS['minted'] ) . '.mac', 'expires_at' => time() + 3600 ) );
+	}
+);
+p2flux_test_reset_calls();
+$intent = P2Flux_WC_Payments::ensure_intent( new_order( 954 ), context() );
+$sent   = p2flux_test_calls( '/v1/payments' );
+check( 'CONTRACTS_V2_UNAVAILABLE: sent once more without contract_version, and recorded as v1', ! is_wp_error( $intent ) && 2 === count( $sent ) && ! array_key_exists( 'contract_version', $sent[1]['payload'] ) && 1 === $intent['contract_version'] );
+p2flux_test_respond( '/v1/payments', array( 'error' => 'INVALID_REQUEST', 'action' => 'FIX_REQUEST' ), 400 );
+p2flux_test_reset_calls();
+P2Flux_WC_Payments::ensure_intent( new_order( 955 ), context() );
+check( 'any other refusal is not retried without the version', 0 === count( array_filter( p2flux_test_calls( '/v1/payments' ), static function ( $c ) { return ! isset( $c['payload']['contract_version'] ) && ! isset( $c['payload']['merchant_ref'] ); } ) ) );
 
 echo "\n";
 echo 0 === $failures

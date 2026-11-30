@@ -78,9 +78,10 @@ $AUTH = '0x' . str_repeat( 'ab', 32 );
  * @param int    $id     Base id.
  * @param string $auth   Authorization id.
  * @param int    $period Period seconds.
+ * @param array  $extra  More fields of the authorization record (contract_version).
  * @return array{0:P2Flux_Test_Subscription,1:P2Flux_Test_Order}
  */
-function scenario( $id, $auth, $period = 2419200 ) {
+function scenario( $id, $auth, $period = 2419200, array $extra = array() ) {
 	$GLOBALS['p2flux_test_periods'] = array();
 	$GLOBALS['p2flux_test_locks']   = array();
 
@@ -102,7 +103,7 @@ function scenario( $id, $auth, $period = 2419200 ) {
 			'period'      => $period,
 			// Started one period ago, so the current period index is 1.
 			'start'       => time() - $period,
-		)
+		) + $extra
 	);
 
 	return array( $subscription, $renewal );
@@ -376,6 +377,56 @@ check( 'and keeps the queued jobs', as_has_scheduled_action( P2Flux_WC_Jobs::REC
 P2Flux_WC_Lifecycle::on_hold( $subscription );
 check( 'an on-hold outside a renewal is a suspension', P2Flux_WC_Collection::SUSPENDED === P2Flux_WC_Collection::get( $subscription )['state'] );
 check( 'which drops the queued jobs', ! as_has_scheduled_action( P2Flux_WC_Jobs::RECHARGE, array( $renewal->get_id() ) ) );
+
+echo "\ncontracts v2: a subscription renews on the contracts it was signed on\n";
+
+// An authorization stored by 1.3.1 carries no version: it was signed on v1.
+list( $subscription, $renewal ) = scenario( 130, 'auth-v1' );
+p2flux_test_reset_calls();
+p2flux_test_respond( '/v1/charges', array( 'status' => 'CHARGED', 'ok' => true, 'action' => 'SUCCESS', 'tx_hash' => '0x' . str_repeat( 'a1', 32 ), 'period_index' => 1 ) );
+P2Flux_WC_Charger::collect( $subscription->get_id(), $renewal->get_id() );
+$charge = p2flux_test_calls( '/v1/charges' );
+check( 'a v1 renewal is collected', $renewal->is_paid() );
+check( 'its charge sends no contract_version (the signed capability decides the contract)', 1 === count( $charge ) && ! array_key_exists( 'contract_version', $charge[0]['payload'] ) );
+check( 'and the renewal order records v1', 1 === $renewal->get_meta( '_p2flux_contract_version' ) );
+
+list( $subscription, $renewal ) = scenario( 140, 'auth-v2', 2419200, array( 'contract_version' => 2 ) );
+p2flux_test_reset_calls();
+p2flux_test_respond( '/v1/charges', array( 'status' => 'CHARGED', 'ok' => true, 'action' => 'SUCCESS', 'tx_hash' => '0x' . str_repeat( 'a2', 32 ), 'period_index' => 1 ) );
+P2Flux_WC_Charger::collect( $subscription->get_id(), $renewal->get_id() );
+check( 'a v2 renewal is collected the same way, and the order records v2', $renewal->is_paid() && 2 === $renewal->get_meta( '_p2flux_contract_version' ) && ! array_key_exists( 'contract_version', p2flux_test_calls( '/v1/charges' )[0]['payload'] ) );
+
+list( $subscription, $renewal ) = scenario( 150, 'auth-fees', 2419200, array( 'contract_version' => 2 ) );
+p2flux_test_reset_calls();
+p2flux_test_respond( '/v1/charges', array( 'error' => 'AMOUNT_BELOW_FEES', 'action' => 'INVALID_REQUEST' ), 400 );
+P2Flux_WC_Charger::collect( $subscription->get_id(), $renewal->get_id() );
+check( 'AMOUNT_BELOW_FEES: no retry, the order says why', ! as_has_scheduled_action( P2Flux_WC_Jobs::RECHARGE, array( $renewal->get_id() ) ) && 'failed' === $renewal->get_status()
+	&& 1 === count( array_filter( $renewal->notes, static function ( $n ) { return false !== strpos( $n, 'no longer covers the fees' ); } ) ) );
+
+echo "\ncontracts v2: a new subscription setup\n";
+check( 'from 1 USDC a period a new setup asks for contract_version 2', array( 'contract_version' => 2 ) === P2Flux_WC_Client::setup_version_term( 1000000 ) );
+check( 'under 1 USDC (RecurringV2 refuses it) it stays on v1 and sends nothing new', array() === P2Flux_WC_Client::setup_version_term( 999999 ) );
+p2flux_test_respond(
+	'/v1/subscriptions',
+	static function ( $payload ) {
+		return array( 200, array( 'setup_token' => 'p2u1.setup', 'salt' => '0x01', 'amount' => $payload['amount'], 'expires_at' => time() + 86400 ) + ( 2 === ( $payload['contract_version'] ?? null ) ? array( 'contract_version' => 2, 'fee_bps' => 150 ) : array() ) );
+	}
+);
+p2flux_test_reset_calls();
+$terms = array( 'recipient' => '0x' . str_repeat( '11', 20 ), 'amount' => '12.99', 'period' => 2419200, 'allowance' => 'unlimited' );
+$setup = P2Flux_WC_Client::for_environment( 'test' )->createSubscription( $terms + P2Flux_WC_Client::setup_version_term( 12990000 ) );
+check( 'the setup request carries contract_version 2 and the answer reads as v2', 2 === ( p2flux_test_calls( '/v1/subscriptions' )[0]['payload']['contract_version'] ?? null ) && 2 === P2Flux_WC_Client::version_of( $setup ) );
+p2flux_test_respond(
+	'/v1/subscriptions',
+	static function ( $payload ) {
+		return isset( $payload['contract_version'] )
+			? array( 400, array( 'error' => 'INVALID_REQUEST', 'action' => 'FIX_REQUEST', 'reason' => 'CONTRACTS_V2_UNAVAILABLE' ) )
+			: array( 200, array( 'setup_token' => 'p2u1.setup-v1', 'salt' => '0x02', 'amount' => $payload['amount'], 'expires_at' => time() + 86400 ) );
+	}
+);
+$setup = P2Flux_WC_Client::for_environment( 'test' )->createSubscription( $terms + P2Flux_WC_Client::setup_version_term( 12990000 ) );
+check( 'where v2 is unavailable the setup is made on v1 and reads as v1', 'p2u1.setup-v1' === $setup['setup_token'] && 1 === P2Flux_WC_Client::version_of( $setup ) );
+check( 'a stored record without a version is v1', 1 === P2Flux_WC_Client::stored_version( array( 'units' => 1 ) ) && 2 === P2Flux_WC_Client::stored_version( array( 'contract_version' => 2 ) ) );
 
 echo "\nnotes and logs never carry a capability\n";
 

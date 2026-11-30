@@ -213,7 +213,18 @@ never re-routes a one-time payment. So the plugin chooses when it mints
 - **Fallback**: a sponsored create refused with `PAYMENT_TOKEN_GAS_*`, or `AMOUNT_OUT_OF_BOUNDS`,
   marks capabilities unavailable for 5 minutes and is retried once as native. `NETWORK_ERROR` and
   `RATE_LIMITED` are never retried: a second slow call would outlast the request.
-- A native create sends exactly the 1.0.0 payload; `gas_payment_mode` only when sponsored.
+- A native create sends the 1.0.0 payload plus `contract_version: 2`; `gas_payment_mode` only when
+  sponsored. A private (Hinkal) intent sends no `contract_version` (v1): P2Flux refuses
+  `private_payment` on v2.
+- **Contracts v2** (1.4.0): new intents and new subscription setups (from 1 USDC a period; RecurringV2
+  refuses less) ask for `contract_version: 2`; the answer's `contract_version` is stored on the intent,
+  the pending setup and the authorization record (none = v1, everything before 1.4.0), and on each
+  order as `_p2flux_contract_version`. Renewals, cancellation, allowance restore and refunds go
+  through the capability or the intent, which the API already binds to its contract - a v1
+  subscription keeps renewing on v1 until the customer signs again (a re-authorization is a new v2
+  setup). A deployment that answers `CONTRACTS_V2_UNAVAILABLE` gets the same request once more
+  without the field (`P2Flux_WC_Client::contract_v2_fallback`). The sponsored floor still uses the
+  capabilities fixed fee (v1's 0.10), which is stricter than v2's 0.05.
 - **Switching** (`switch_mode()`, `wc_ajax_p2flux_mode`, 10 s per-order cooldown) runs
   `recoverPayment` on the active intent first and mints nothing if a payment is found. The mint
   cooldown is per mode, and an unexpired `replaced` intent of the requested mode is revived rather
