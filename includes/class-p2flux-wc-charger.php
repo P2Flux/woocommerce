@@ -194,8 +194,18 @@ class P2Flux_WC_Charger {
 		// A period this order already collected, or is still collecting, is never sent again: the
 		// protocol would answer ALREADY_CHARGED and reconciliation would re-pay - possibly an order
 		// that was since refunded, which is not "paid" to WooCommerce but was very much collected.
-		if ( in_array( $claim['state'], array( P2Flux_WC_Periods::SETTLED, P2Flux_WC_Periods::RECONCILING ), true ) ) {
-			return self::refused( 'PERIOD_NOT_CHARGEABLE', 'This billing period was already collected.' );
+		// The claim is this order's own, so say where its charge got to: a pay page polling while the first
+		// charge confirms must not read "failed".
+		if ( P2Flux_WC_Periods::RECONCILING === $claim['state'] ) {
+			return array(
+				'status'  => 'reconciling',
+				'code'    => 'CONFIRMING',
+				'tx_hash' => isset( $claim['tx_hash'] ) ? (string) $claim['tx_hash'] : '',
+				'message' => '',
+			);
+		}
+		if ( P2Flux_WC_Periods::SETTLED === $claim['state'] ) {
+			return self::refused( 'ALREADY_PAID', 'This billing period was already collected.' );
 		}
 
 		// What we know before sending: the attempt time, which becomes the hint that lets a later

@@ -577,6 +577,18 @@ check( 'the first payment is collected from the webhook alone', 1 === count( p2f
 $code = P2Flux_WC_Webhook::apply( P2Flux_WC_Native_Subscription::load( $wsub->get_id() ), wc_get_order( $wparent->get_id() ), 'p2s2.phone' );
 check( 'a repeated delivery charges nothing more', 200 === $code && 1 === count( p2flux_test_calls( '/v1/charges' ) ) );
 
+echo "\nthe pay page asks again while the first charge is confirming: never told 'failed'\n";
+list( $sub, $parent, $auth ) = native_signup( 5 );
+p2flux_test_respond( '/v1/charges', array( 'status' => 'CONFIRMING', 'ok' => false, 'action' => 'WAIT', 'tx_hash' => '0x' . str_repeat( 'e5', 32 ), 'period_index' => 0 ) );
+collect( $sub, $parent->get_id() );
+p2flux_test_reset_calls();
+list( $out ) = collect( $sub, $parent->get_id() );
+$page = P2Flux_WC_Activation::to_page_result( $out, $parent );
+check( 'a second ask while this order is reconciling answers confirming, without a request', 'confirming' === $page['status'] && 0 === count( p2flux_test_calls( '/v1/charges' ) ), $out['status'] . '/' . $out['code'] . ' page=' . $page['status'] );
+P2Flux_WC_Periods::set_state( $auth['id'], 0, P2Flux_WC_Periods::SETTLED );
+list( $out ) = collect( $sub, $parent->get_id() );
+check( 'and once its period is settled, already paid', 'finalized' === P2Flux_WC_Activation::to_page_result( $out, $parent )['status'] && 0 === count( p2flux_test_calls( '/v1/charges' ) ), $out['code'] );
+
 echo "\n{$checks} checks, {$failures} failures\n";
 if ( $failures ) {
 	exit( 1 );
