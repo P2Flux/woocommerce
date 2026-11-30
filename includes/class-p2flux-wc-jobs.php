@@ -35,6 +35,9 @@ class P2Flux_WC_Jobs {
 	/** How many times a reconciliation may look before a human is asked. */
 	const MAX_RECONCILE = 12;
 
+	/** The plugin version whose jobs were last checked by after_update(). */
+	const CHECKED_OPTION = 'p2flux_wc_jobs_checked';
+
 	/**
 	 * Register the handlers.
 	 *
@@ -48,6 +51,40 @@ class P2Flux_WC_Jobs {
 
 		if ( function_exists( 'as_has_scheduled_action' ) && ! as_has_scheduled_action( self::SWEEP, array(), self::GROUP ) ) {
 			as_schedule_recurring_action( time() + HOUR_IN_SECONDS, DAY_IN_SECONDS, self::SWEEP, array(), self::GROUP );
+		}
+
+		if ( function_exists( 'as_schedule_single_action' ) && defined( 'P2FLUX_WC_VERSION' ) && P2FLUX_WC_VERSION !== get_option( self::CHECKED_OPTION ) ) {
+			update_option( self::CHECKED_OPTION, P2FLUX_WC_VERSION );
+			self::after_update();
+		}
+	}
+
+	/**
+	 * Once per plugin version: jobs an earlier version lost or stopped making. Every reconciling order, of
+	 * any age (the daily sweep looks back a week), gets a reconcile job if it has none, and native
+	 * schedules get theirs.
+	 *
+	 * @return void
+	 */
+	public static function after_update() {
+		$orders = wc_get_orders(
+			array(
+				'payment_method' => 'p2flux',
+				'limit'          => 500,
+				'return'         => 'ids',
+				'meta_query'     => array( array( 'key' => '_p2flux_reconciling', 'value' => '1' ) ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- once per plugin version.
+			)
+		);
+		$spread = 0;
+		foreach ( $orders as $order_id ) {
+			if ( 0 === self::pending_at( self::RECONCILE, array( (int) $order_id ) ) ) {
+				// Spread out: one API call each, and there may be many after a long-broken queue.
+				self::schedule( 'reconcile', $order_id, 10 * $spread++ );
+			}
+		}
+
+		if ( class_exists( 'P2Flux_WC_Native_Scheduler' ) ) {
+			P2Flux_WC_Native_Scheduler::sweep();
 		}
 	}
 

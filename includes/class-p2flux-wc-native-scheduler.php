@@ -413,14 +413,32 @@ class P2Flux_WC_Native_Scheduler {
 	/**
 	 * A renewal's period passed without settlement.
 	 *
-	 * Idempotent per order, and a no-op while a charge sent for it may still settle.
+	 * Idempotent per order. An order whose charge may still settle is left to reconciliation (which pays
+	 * it if the money moved) and the schedule moves on without it.
 	 *
 	 * @param P2Flux_WC_Native_Subscription $subscription Subscription.
 	 * @param WC_Order                      $order        Order.
 	 * @return void
 	 */
 	public static function after_missed( $subscription, $order ) {
-		if ( $order->is_paid() || $order->get_meta( self::MISSED_META ) || self::is_reconciling( $order ) ) {
+		if ( $order->is_paid() || $order->get_meta( self::MISSED_META ) ) {
+			return;
+		}
+		if ( self::is_reconciling( $order ) ) {
+			// Not missed - but a reconciliation that never resolves must not stop the subscription forever.
+			if ( (int) $order->get_id() === $subscription->get_parent_id() ) {
+				return;
+			}
+			$cycle = (int) $order->get_meta( self::CYCLE_META );
+			if ( $cycle > (int) $subscription->get( 'cycle' ) ) {
+				$subscription->set( 'cycle', $cycle );
+			}
+			if ( (int) $subscription->get( 'current_renewal_order_id' ) === (int) $order->get_id() ) {
+				$subscription->set( 'current_renewal_order_id', 0 );
+			}
+			$subscription->save();
+			self::resume( $subscription );
+
 			return;
 		}
 

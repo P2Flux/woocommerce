@@ -631,6 +631,53 @@ $jobs = array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) 
 check( 'a busy collect is answered 200 with a recharge job for the order', false !== $held && 200 === $code && 0 === count( p2flux_test_calls( '/v1/charges' ) ) && 1 === count( $jobs ) );
 P2Flux_WC_Lock::release( P2Flux_WC_Subscriptions::lock_key( $sub ), $held );
 
+echo "\na reconciliation that gave up does not stop the subscription forever\n";
+list( $sub, $parent, $auth ) = native_signup( 5 );
+p2flux_test_respond( '/v1/charges', array( 'status' => 'CHARGED', 'ok' => true, 'action' => 'SUCCESS', 'tx_hash' => '0x' . str_repeat( 'b1', 32 ), 'period_index' => 0 ) );
+collect( $sub, $parent->get_id() );
+$anchor = time() - 70;
+P2Flux_WC_Auth_History::activate( $sub, array_merge( $auth, array( 'start' => $anchor, 'cap' => P2Flux_WC_Crypto::encrypt( 'p2s2.capability' ) ) ) );
+$sub = P2Flux_WC_Native_Subscription::load( $sub->get_id() );
+$sub->set_timestamp( 'schedule_anchor', $anchor ); $sub->set_timestamp( 'next_payment_at', $anchor + 60 ); $sub->save();
+// Cycle 1: the API says CONFIRMING, the order goes to reconciliation, which never finds it.
+p2flux_test_respond( '/v1/charges', array( 'status' => 'CONFIRMING', 'ok' => true, 'action' => 'WAIT', 'period_index' => 1 ) );
+$GLOBALS['p2flux_test_scheduled'] = array();
+P2Flux_WC_Native_Scheduler::renewal( $sub->get_id() );
+$sub     = P2Flux_WC_Native_Subscription::load( $sub->get_id() );
+$related = $sub->get_related_orders();
+$r1      = wc_get_order( end( $related ) );
+p2flux_test_respond( '/v1/charges/recover', array( 'found' => false ) );
+for ( $i = 0; $i < P2Flux_WC_Jobs::MAX_RECONCILE + 1; $i++ ) {
+	P2Flux_WC_Jobs::reconcile( $r1->get_id() );
+}
+$r1 = wc_get_order( $r1->get_id() );
+check( 'reconciliation gave up: needs attention, still reconciling and unpaid', $r1->get_meta( '_p2flux_needs_attention' ) && $r1->get_meta( '_p2flux_reconciling' ) && ! $r1->is_paid() );
+$GLOBALS['p2flux_test_scheduled'] = array();
+P2Flux_WC_Jobs::after_update();
+$found = array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) use ( $r1 ) { return P2Flux_WC_Jobs::RECONCILE === $j['hook'] && (int) $j['order'] === $r1->get_id(); } );
+check( 'after an update, a reconciling order without a job gets one, whatever its age', 1 === count( $found ) );
+P2Flux_WC_Jobs::after_update();
+check( 'and only one', 1 === count( array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) use ( $r1 ) { return P2Flux_WC_Jobs::RECONCILE === $j['hook'] && (int) $j['order'] === $r1->get_id(); } ) ) );
+// Hours later, past the sweep's one-hour margin: the whole timeline moves back, the order's due date with it.
+$anchor = time() - 2 * HOUR_IN_SECONDS - 10;
+P2Flux_WC_Auth_History::activate( $sub, array_merge( $auth, array( 'start' => $anchor, 'cap' => P2Flux_WC_Crypto::encrypt( 'p2s2.capability' ) ) ) );
+$sub = P2Flux_WC_Native_Subscription::load( $sub->get_id() );
+$sub->set_timestamp( 'schedule_anchor', $anchor ); $sub->set_timestamp( 'next_payment_at', $anchor + 60 ); $sub->save();
+$r1->update_meta_data( P2Flux_WC_Native_Scheduler::DUE_META, $anchor + 60 );
+$r1->save();
+p2flux_test_respond( '/v1/charges', array( 'status' => 'CHARGED', 'ok' => true, 'action' => 'SUCCESS', 'tx_hash' => '0x' . str_repeat( 'b4', 32 ), 'period_index' => 120 ) );
+p2flux_test_reset_calls();
+for ( $day = 0; $day < 2; $day++ ) {
+	$GLOBALS['p2flux_test_scheduled'] = array();
+	P2Flux_WC_Native_Scheduler::sweep();
+	foreach ( p2flux_test_native_jobs( $sub->get_id() ) as $j ) {
+		P2Flux_WC_Native_Scheduler::renewal( $sub->get_id() );
+	}
+}
+$sub = P2Flux_WC_Native_Subscription::load( $sub->get_id() );
+check( 'the schedule moved on: the current cycle was charged once and the next payment is in the future', 1 === count( p2flux_test_calls( '/v1/charges' ) ) && (int) $sub->get( 'cycle' ) >= 4 && $sub->timestamp( 'next_payment_at' ) > time(), 'cycle ' . (int) $sub->get( 'cycle' ) . ', charges ' . count( p2flux_test_calls( '/v1/charges' ) ) . ', next in ' . ( $sub->timestamp( 'next_payment_at' ) - time() ) );
+check( 'and the unresolved order is left reconciling and unpaid, not marked missed', wc_get_order( $r1->get_id() )->get_meta( '_p2flux_reconciling' ) && ! wc_get_order( $r1->get_id() )->is_paid() && ! wc_get_order( $r1->get_id() )->get_meta( P2Flux_WC_Native_Scheduler::MISSED_META ) );
+
 echo "\n{$checks} checks, {$failures} failures\n";
 if ( $failures ) {
 	exit( 1 );

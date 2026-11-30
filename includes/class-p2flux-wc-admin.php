@@ -255,6 +255,28 @@ class P2Flux_WC_Admin {
 			);
 		}
 
+		// Orders a background job handed to a human (a settlement it could not find, a renewal it would not
+		// charge). Unpaid ones only: paying or cancelling the order is how the merchant resolves it.
+		$attention = self::store_screen() ? wc_get_orders(
+			array(
+				'payment_method' => 'p2flux',
+				'status'         => array( 'pending', 'on-hold', 'failed' ),
+				'limit'          => 10,
+				'meta_query'     => array( array( 'key' => '_p2flux_needs_attention', 'value' => '1' ) ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- store screens only, at most 10 rows.
+			)
+		) : array();
+		if ( $attention ) {
+			$links = array();
+			foreach ( $attention as $order ) {
+				$links[] = sprintf( '<a href="%s">#%s</a>', esc_url( $order->get_edit_order_url() ), esc_html( $order->get_order_number() ) );
+			}
+			printf(
+				'<div class="notice notice-warning"><p>%s %s</p></div>',
+				esc_html__( 'P2Flux could not settle these orders automatically and needs you to review them (see each order’s notes):', 'p2flux-for-woocommerce' ),
+				implode( ', ', $links ) // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
+			);
+		}
+
 		if ( P2Flux_WC_Client::TEST === P2Flux_WC_Client::current_environment() && self::store_screen() ) {
 			self::notice( __( 'P2Flux is in test mode: payments settle on Base Sepolia and move no real money.', 'p2flux-for-woocommerce' ), 'info' );
 		}
