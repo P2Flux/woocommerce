@@ -728,6 +728,36 @@ $GLOBALS['p2flux_test_scheduled'] = array();
 P2Flux_WC_Native_Scheduler::sweep();
 check( 'a lost next-renewal job, not yet due, is rebuilt by the sweep', 1 === count( p2flux_test_native_jobs( $sub->get_id() ) ) );
 
+echo "\nwebhook: P2Flux's signing keys are kept across requests, and a wrong salt costs no API call\n";
+$GLOBALS['p2flux_test_transients'] = array();
+$pair = sodium_crypto_sign_keypair();
+$b64  = static function ( $bytes ) {
+	return rtrim( strtr( base64_encode( $bytes ), '+/', '-_' ), '=' );
+};
+p2flux_test_respond( '/v1/capabilities', array( 'webhook_signing_keys' => array( array( 'kid' => 'k1', 'public_key' => $b64( sodium_crypto_sign_publickey( $pair ) ) ) ) ) );
+p2flux_test_reset_calls();
+$keys = P2Flux_WC_Webhook::signing_keys( P2Flux_WC_Client::for_environment( 'test' ), 'test', 'k1' );
+P2Flux_WC_Webhook::signing_keys( P2Flux_WC_Client::for_environment( 'test' ), 'test', 'k1' );
+check( 'two webhook requests fetch the keys once', 1 === count( p2flux_test_calls( '/v1/capabilities' ) ) );
+$body = '{"type":"subscription.created","data":{}}';
+$t    = time();
+$sig  = 't=' . $t . ',kid=k1,v1=' . $b64( sodium_crypto_sign_detached( $t . '.' . $body, sodium_crypto_sign_secretkey( $pair ) ) );
+check( 'and the kept keys verify a P2Flux signature', 'subscription.created' === P2Flux_WC_Client::for_environment( 'test' )->verifyWebhook( $body, $sig, array( 'keys' => $keys ) )['type'] );
+P2Flux_WC_Webhook::signing_keys( P2Flux_WC_Client::for_environment( 'test' ), 'test', 'forged' );
+check( 'an unknown kid inside the minute fetches nothing', 1 === count( p2flux_test_calls( '/v1/capabilities' ) ) );
+$GLOBALS['p2flux_test_transients']['p2flux_wc_webhook_keys_test']['value']['at'] -= 61;
+P2Flux_WC_Webhook::signing_keys( P2Flux_WC_Client::for_environment( 'test' ), 'test', 'k2' );
+P2Flux_WC_Webhook::signing_keys( P2Flux_WC_Client::for_environment( 'test' ), 'test', 'k3' );
+check( 'a minute later an unknown kid (a rotation) fetches again, once', 2 === count( p2flux_test_calls( '/v1/capabilities' ) ) );
+$sparent        = p2flux_test_register_order( new P2Flux_Test_Native_Order( $GLOBALS['p2flux_test_next_order']++, 'pending' ) );
+$sparent->total = '10.00';
+$ssub           = P2Flux_WC_Native_Subscription::create( array( 'user_id' => 1, 'product_id' => 77, 'parent_order_id' => $sparent->get_id(), 'amount_units' => 10000000, 'amount_display' => '10.000000', 'product_name' => 'Test plan', 'interval_type' => 'day', 'env' => 'test', 'recipient' => $RECIPIENT ) );
+$sparent->update_meta_data( P2Flux_WC_Subscriptions::NATIVE_META, $ssub->get_id() );
+P2Flux_WC_Auth_History::set_pending( $ssub, array( 'purpose' => 'initial', 'setup_token' => 'p2setup2.salt', 'salt' => '77', 'expires' => time() + 600, 'units' => 10000000, 'period' => 60, 'recipient' => $RECIPIENT, 'environment' => 'test', 'order_id' => $sparent->get_id(), 'allowance' => 'unlimited', 'contract_version' => 2 ) );
+p2flux_test_reset_calls();
+$code = P2Flux_WC_Webhook::apply( $ssub, $sparent, 'p2s2.other', '78' );
+check( 'an event for another setup is answered 200 without asking the API', 200 === $code && 0 === count( p2flux_test_calls() ) && null === P2Flux_WC_Auth_History::active( P2Flux_WC_Native_Subscription::load( $ssub->get_id() ) ) );
+
 echo "\n{$checks} checks, {$failures} failures\n";
 if ( $failures ) {
 	exit( 1 );

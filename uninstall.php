@@ -24,6 +24,8 @@ $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_p
 // 1.1.0: whether sponsored payments are supported, per environment.
 delete_transient( 'p2flux_wc_caps_test' );
 delete_transient( 'p2flux_wc_caps_mainnet' );
+delete_transient( 'p2flux_wc_webhook_keys_test' );
+delete_transient( 'p2flux_wc_webhook_keys_mainnet' );
 // 1.1.0: the per-order spacing between mode switches. Only an unpaid order's pay page sets it, and it
 // lives ten seconds, so these are the only orders that can still hold one.
 if ( function_exists( 'wc_get_orders' ) ) {

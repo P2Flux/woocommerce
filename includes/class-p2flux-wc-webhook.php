@@ -155,10 +155,12 @@ class P2Flux_WC_Webhook {
 		}
 
 		$environment = (string) $subscription->get_meta( '_p2flux_env' );
-		$client      = P2Flux_WC_Client::for_environment( '' !== $environment ? $environment : P2Flux_WC_Client::current_environment() );
+		$environment = '' !== $environment ? $environment : P2Flux_WC_Client::current_environment();
+		$client      = P2Flux_WC_Client::for_environment( $environment );
 
 		try {
-			$event = $client->verifyWebhook( $raw, $signature );
+			$kid   = preg_match( '/(?:^|,)\s*kid=([^,\s]+)/', $signature, $found ) ? $found[1] : '';
+			$event = $client->verifyWebhook( $raw, $signature, array( 'keys' => self::signing_keys( $client, $environment, $kid ) ) );
 		} catch ( \P2FluxWC\Vendor\P2Flux\P2FluxException $e ) {
 			// A bad or stale signature is a refusal; an API that could not be asked for its keys is "later".
 			self::answer( 'INVALID_REQUEST' === $e->action ? 400 : 503 );
@@ -172,8 +174,50 @@ class P2Flux_WC_Webhook {
 			self::answer( 200 );
 		}
 
-		$status = self::apply( $subscription, $order, $data['subscription'] );
+		$status = self::apply( $subscription, $order, $data['subscription'], is_string( $data['salt'] ?? null ) ? $data['salt'] : null );
 		self::answer( $status );
+	}
+
+	/**
+	 * P2Flux's webhook signing keys for an environment, by kid. Kept for an hour in a transient: the SDK's
+	 * own cache lives for one PHP request, so without this every POST that carries a valid order key
+	 * made the store ask P2Flux for its keys. A kid not seen yet (a rotation) fetches again, at most once
+	 * a minute; a failed fetch keeps the keys already known.
+	 *
+	 * @param \P2FluxWC\Vendor\P2Flux\P2FluxClient $client      Client for the environment.
+	 * @param string                               $environment P2Flux_WC_Client::TEST | LIVE.
+	 * @param string                               $kid         The kid the signature names.
+	 * @return array<string,string>
+	 * @throws \Exception When the keys cannot be fetched and none are known.
+	 */
+	public static function signing_keys( $client, $environment, $kid ) {
+		$name   = 'p2flux_wc_webhook_keys_' . ( P2Flux_WC_Client::LIVE === $environment ? P2Flux_WC_Client::LIVE : P2Flux_WC_Client::TEST );
+		$cached = get_transient( $name );
+		$known  = is_array( $cached ) && isset( $cached['keys'] ) && is_array( $cached['keys'] ) ? $cached['keys'] : array();
+		if ( is_array( $cached ) && ( isset( $known[ $kid ] ) || time() - (int) $cached['at'] < MINUTE_IN_SECONDS ) ) {
+			return $known;
+		}
+
+		try {
+			$capabilities = $client->capabilities();
+		} catch ( \Exception $e ) {
+			if ( ! $known ) {
+				throw $e;
+			}
+			set_transient( $name, array( 'keys' => $known, 'at' => time() ), HOUR_IN_SECONDS );
+
+			return $known;
+		}
+
+		$keys = array();
+		foreach ( $capabilities['webhook_signing_keys'] ?? array() as $item ) {
+			if ( is_string( $item['kid'] ?? null ) && is_string( $item['public_key'] ?? null ) ) {
+				$keys[ $item['kid'] ] = $item['public_key'];
+			}
+		}
+		set_transient( $name, array( 'keys' => $keys, 'at' => time() ), HOUR_IN_SECONDS );
+
+		return $keys;
 	}
 
 	/**
@@ -182,10 +226,16 @@ class P2Flux_WC_Webhook {
 	 * @param object   $subscription The subscription the order belongs to.
 	 * @param WC_Order $order        The order named in the webhook address.
 	 * @param string   $capability   The subscription reference the event carries.
+	 * @param string   $salt         The setup salt the event carries, when it carries one.
 	 * @return int
 	 */
-	public static function apply( $subscription, $order, $capability ) {
+	public static function apply( $subscription, $order, $capability, $salt = null ) {
 		$pending = P2Flux_WC_Auth_History::pending( $subscription );
+		if ( $pending && null !== $salt && '' !== (string) ( $pending['salt'] ?? '' ) && ! hash_equals( (string) $pending['salt'], $salt ) ) {
+			// Signed by P2Flux, but for another setup (an older one of this order, or somebody else's): nothing
+			// to store, and no reason to ask the API about it.
+			return 200;
+		}
 		if ( $pending ) {
 			// The same door the pay page's hand-off comes through: terms and salt of THIS order's setup, or nothing.
 			$stored = P2Flux_WC_Activation::store( $subscription, $order, $capability );
