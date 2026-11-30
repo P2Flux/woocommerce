@@ -174,33 +174,42 @@ class P2Flux_WC_Refunds {
 		}
 
 		// Verified. Book it exactly once: a second verification of the same transfer - two admins,
-		// a double click - must not create a second WooCommerce refund for one USDC transfer.
-		$fresh = wc_get_order( $order->get_id() );
-		if ( ! $fresh || self::REFUNDED === self::state( $fresh )['status'] || $fresh->get_total_refunded() > 0 ) {
-			return array( 'status' => 'refunded', 'tx_hash' => $hash );
-		}
+		// a double click - must not create a second WooCommerce refund for one USDC transfer. The
+		// re-read and the booking are one step, under the order's refund lock.
+		$booked = P2Flux_WC_Lock::with(
+			'refund-' . $order->get_id(),
+			static function () use ( $order, $hash, $units ) {
+				$fresh = wc_get_order( $order->get_id() );
+				if ( ! $fresh || self::REFUNDED === self::state( $fresh )['status'] || $fresh->get_total_refunded() > 0 ) {
+					return true;
+				}
 
-		$explorer = P2Flux_WC_Client::explorer_url( (string) $order->get_meta( '_p2flux_env' ) );
+				$explorer = P2Flux_WC_Client::explorer_url( (string) $order->get_meta( '_p2flux_env' ) );
 
-		wc_create_refund(
-			array(
-				'order_id' => $order->get_id(),
-				'amount'   => $order->get_total(),
-				'reason'   => sprintf(
-					/* translators: 1: transaction URL. */
-					__( 'Refunded in USDC via P2Flux: %s', 'p2flux-for-woocommerce' ),
-					$explorer . '/tx/' . $hash
-				),
-				// The money already moved, from the merchant's own wallet. Asking the gateway to
-				// send it would either fail or send it twice.
-				'refund_payment' => false,
-			)
+				wc_create_refund(
+					array(
+						'order_id' => $order->get_id(),
+						'amount'   => $order->get_total(),
+						'reason'   => sprintf(
+							/* translators: 1: transaction URL. */
+							__( 'Refunded in USDC via P2Flux: %s', 'p2flux-for-woocommerce' ),
+							$explorer . '/tx/' . $hash
+						),
+						// The money already moved, from the merchant's own wallet. Asking the gateway to
+						// send it would either fail or send it twice.
+						'refund_payment' => false,
+					)
+				);
+
+				self::set_state( $order, self::REFUNDED, array( 'refund_tx_hash' => $hash, 'units' => $units ) );
+
+				return true;
+			}
 		);
 
-		self::set_state( $order, self::REFUNDED, array( 'refund_tx_hash' => $hash, 'units' => $units ) );
-
+		// Another request is booking it right now: the page asks again and finds it refunded.
 		return array(
-			'status'  => self::REFUNDED,
+			'status'  => false === $booked ? 'confirming' : self::REFUNDED,
 			'tx_hash' => $hash,
 		);
 	}

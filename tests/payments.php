@@ -933,6 +933,19 @@ p2flux_test_respond( '/v1/refunds/verify', array( 'valid' => false, 'code' => 'R
 check( 'an unmatched transfer is an error', is_wp_error( P2Flux_WC_Refunds::verify( $order, tx( 52 ) ) ) );
 check( 'and neither records a WooCommerce refund', 1 === count( $GLOBALS['wc_refunds'] ) && P2Flux_WC_Refunds::REFUNDED !== P2Flux_WC_Refunds::state( $order )['status'] );
 
+$order  = new_order( 665 );
+$intent = P2Flux_WC_Payments::ensure_intent( $order, context() );
+p2flux_test_respond( '/v1/payments/verify', array_merge( verdict( 56 ), array( 'gas_payment_mode' => 'payment_token' ) ) );
+P2Flux_WC_Payments::verify( $order, $intent['intent'], tx( 56 ) );
+P2Flux_WC_Refunds::prepare( $order );
+p2flux_test_respond( '/v1/refunds/verify', array( 'status' => 'REFUNDED', 'refund_tx_hash' => tx( 57 ) ) );
+$before = count( $GLOBALS['wc_refunds'] );
+$held   = P2Flux_WC_Lock::acquire( 'refund-' . $order->get_id() );   // another admin's verification is booking it
+$busy   = P2Flux_WC_Refunds::verify( $order, tx( 57 ) );
+check( 'a verification while another books the refund records nothing and asks again', false !== $held && 'confirming' === $busy['status'] && $before === count( $GLOBALS['wc_refunds'] ) );
+P2Flux_WC_Lock::release( 'refund-' . $order->get_id(), $held );
+check( 'and then finds one refund', 'refunded' === P2Flux_WC_Refunds::verify( $order, tx( 57 ) )['status'] && $before + 1 === count( $GLOBALS['wc_refunds'] ) );
+
 echo "\ncontracts v2: new payments are created on v2, what exists keeps its version\n";
 /** A create stub that answers like the API: contract_version and fees only for a v2 request. */
 function respond_create_versioned() {
