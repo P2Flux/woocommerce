@@ -420,7 +420,7 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		}
 
 		$pending = P2Flux_WC_Auth_History::pending( $subscription );
-		if ( $pending && (int) $pending['units'] === $units && (int) $pending['period'] === $period ) {
+		if ( $pending && P2Flux_WC_Auth_History::reusable( $pending ) && (int) $pending['units'] === $units && (int) $pending['period'] === $period ) {
 			return $pending;
 		}
 
@@ -453,7 +453,9 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 			'allowance'    => (string) $this->get_option( 'allowance', 'unlimited' ),
 			'setup_token'  => (string) $setup['setup_token'],
 			'salt'         => isset( $setup['salt'] ) ? (string) $setup['salt'] : '',
-			'expires'      => P2Flux_WC_Webhook::reusable_until( $setup ),
+			// Signable (and its signature accepted) until the token expires; offered again only until reuse_until.
+			'expires'      => isset( $setup['expires_at'] ) ? (int) $setup['expires_at'] : time() + DAY_IN_SECONDS,
+			'reuse_until'  => P2Flux_WC_Webhook::reusable_until( $setup ),
 			'units'        => $units,
 			'period'       => $period,
 			'recipient'    => $recipient,

@@ -26,6 +26,9 @@ require __DIR__ . '/../includes/class-p2flux-wc-subscriptions.php';
 require __DIR__ . '/../includes/class-p2flux-wc-charger.php';
 require __DIR__ . '/../includes/class-p2flux-wc-jobs.php';
 require __DIR__ . '/../includes/class-p2flux-wc-lifecycle.php';
+require __DIR__ . '/../includes/class-p2flux-wc-activation.php';
+require __DIR__ . '/../includes/class-p2flux-wc-webhook.php';
+require __DIR__ . '/../includes/class-p2flux-wc-account.php';
 
 $failures = 0;
 $checks   = 0;
@@ -107,6 +110,55 @@ function scenario( $id, $auth, $period = 2419200, array $extra = array() ) {
 	);
 
 	return array( $subscription, $renewal );
+}
+
+// --- the few WordPress request functions My Account's AJAX endpoints need -------------------------
+
+/** wp_send_json_* end the request; here they throw, so a test can read what was sent. */
+class P2Flux_Test_Json extends Exception {
+	/** @var bool */
+	public $success;
+	/** @var mixed */
+	public $data;
+
+	public function __construct( $success, $data ) {
+		parent::__construct( 'json' );
+		$this->success = $success;
+		$this->data    = $data;
+	}
+}
+function check_ajax_referer( $action, $field ) {
+	if ( ! isset( $_POST[ $field ] ) || 'nonce-' . $action !== $_POST[ $field ] ) {
+		throw new P2Flux_Test_Json( false, 'bad nonce' );
+	}
+	return 1;
+}
+function wp_send_json_success( $data = null ) {
+	throw new P2Flux_Test_Json( true, $data );
+}
+function wp_send_json_error( $data = null, $status = null ) {
+	unset( $status );
+	throw new P2Flux_Test_Json( false, $data );
+}
+function sanitize_text_field( $value ) {
+	return trim( (string) $value );
+}
+function wp_unslash( $value ) {
+	return $value;
+}
+function get_current_user_id() {
+	return 1;
+}
+
+/** Run one My Account endpoint for a subscription and return what it sent. */
+function account( $handler, $subscription, array $post = array() ) {
+	$_POST = $post + array( 'nonce' => 'nonce-p2flux_wc_account', 'subscription' => P2Flux_WC_Subscriptions::ref( $subscription ) );
+	try {
+		call_user_func( array( 'P2Flux_WC_Account', $handler ) );
+	} catch ( P2Flux_Test_Json $sent ) {
+		return array( 'success' => $sent->success, 'data' => $sent->data );
+	}
+	return array( 'success' => null, 'data' => null );
 }
 
 // Sponsorship is switched on for the whole of this file: nothing recurring may
@@ -427,6 +479,28 @@ p2flux_test_respond(
 $setup = P2Flux_WC_Client::for_environment( 'test' )->createSubscription( $terms + P2Flux_WC_Client::setup_version_term( 12990000 ) );
 check( 'where v2 is unavailable the setup is made on v1 and reads as v1', 'p2u1.setup-v1' === $setup['setup_token'] && 1 === P2Flux_WC_Client::version_of( $setup ) );
 check( 'a stored record without a version is v1', 1 === P2Flux_WC_Client::stored_version( array( 'units' => 1 ) ) && 2 === P2Flux_WC_Client::stored_version( array( 'contract_version' => 2 ) ) );
+
+echo "\nre-authorization: a signature is accepted until the setup expires, not only while it is offered\n";
+// 1.4.0 stored the reuse deadline (signing window - 2 minutes) as the record's expiry, so a signature made
+// in the last two minutes was dropped: store() saw no pending setup and silently kept the old authorization.
+list( $subscription, $renewal ) = scenario( 160, 'auth-old' );
+P2Flux_WC_Collection::set( $subscription, P2Flux_WC_Collection::REAUTH_REQUIRED, array( 'renewal_order_id' => 0 ) );
+$subscription->total = '13.99';
+p2flux_test_respond( '/v1/subscriptions', array( 'setup_token' => 'p2setup2.late', 'salt' => '0x5a', 'expires_at' => time() + 86400, 'checkout_valid_until' => time() + 60 ) );
+$sent = account( 'reauth', $subscription );
+check( 'a re-authorization setup is created', true === $sent['success'] && 'p2setup2.late' === $sent['data']['token'] );
+p2flux_test_respond( '/v1/subscriptions/status', array( 'subscription_id' => '0x' . str_repeat( '5a', 32 ), 'terms' => array( 'recipient' => '0x' . str_repeat( '11', 20 ), 'amount_units' => '13990000', 'period' => 2419200, 'start' => time(), 'end' => 0, 'salt' => '0x5a' ) ) );
+account( 'reauthorized', $subscription, array( 'subscription_capability' => 'p2s2.late' ) );
+$active = P2Flux_WC_Auth_History::active( $subscription );
+check( 'a signature made after the setup stopped being offered still replaces the old authorization', $active && '0x' . str_repeat( '5a', 32 ) === $active['id'], $active ? $active['id'] : 'none' );
+P2Flux_WC_Collection::set( $subscription, P2Flux_WC_Collection::REAUTH_REQUIRED, array( 'renewal_order_id' => 0 ) );
+$subscription->total = '14.99';
+P2Flux_WC_Auth_History::set_pending( $subscription, array( 'purpose' => 'reauth', 'setup_token' => 'p2setup2.old', 'salt' => '0x5b', 'expires' => time() + 3600, 'units' => 14990000, 'period' => 2419200, 'recipient' => '0x' . str_repeat( '11', 20 ), 'environment' => 'test', 'order_id' => 0, 'replaces_auth_id' => $active['id'] ) );
+p2flux_test_respond( '/v1/subscriptions', array( 'setup_token' => 'p2setup2.new', 'salt' => '0x5c', 'expires_at' => time() + 86400, 'checkout_valid_until' => time() + 900 ) );
+check( 'a pending setup from 1.3.1 (no reuse_until) is still accepted, but never offered again', null !== P2Flux_WC_Auth_History::pending( $subscription ) && 'p2setup2.new' === account( 'reauth', $subscription )['data']['token'] );
+$made = count( p2flux_test_calls( '/v1/subscriptions' ) );
+$sent = account( 'reauth', $subscription );
+check( 'a setup inside its signing window is offered again, not made again', 'p2setup2.new' === $sent['data']['token'] && $made === count( p2flux_test_calls( '/v1/subscriptions' ) ) );
 
 echo "\nnotes and logs never carry a capability\n";
 

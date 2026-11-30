@@ -251,7 +251,7 @@ class P2Flux_WC_Checkout_Page {
 		}
 
 		$pending = P2Flux_WC_Auth_History::pending( $subscription );
-		if ( ! $pending ) {
+		if ( ! $pending || ! P2Flux_WC_Auth_History::reusable( $pending ) ) {
 			return new WP_Error( 'p2flux_setup', __( 'This authorization link has expired. Please start the subscription again from the checkout.', 'p2flux-for-woocommerce' ) );
 		}
 

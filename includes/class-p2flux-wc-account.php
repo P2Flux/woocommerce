@@ -243,7 +243,7 @@ class P2Flux_WC_Account {
 		// A setup already waiting for exactly these terms is reused: a second click is not a second setup.
 		$pending = P2Flux_WC_Auth_History::pending( $subscription );
 		if ( $pending && 'reauth' === $pending['purpose'] && (int) $pending['units'] === $units && (int) $pending['period'] === $period
-			&& strtolower( (string) $pending['replaces_auth_id'] ) === strtolower( (string) $active['id'] ) && (int) $pending['expires'] > time() + MINUTE_IN_SECONDS ) {
+			&& strtolower( (string) $pending['replaces_auth_id'] ) === strtolower( (string) $active['id'] ) && P2Flux_WC_Auth_History::reusable( $pending, MINUTE_IN_SECONDS ) ) {
 			wp_send_json_success( array( 'token' => (string) $pending['setup_token'] ) );
 		}
 
@@ -275,7 +275,8 @@ class P2Flux_WC_Account {
 				'purpose'          => 'reauth',
 				'setup_token'      => (string) $setup['setup_token'],
 				'salt'             => isset( $setup['salt'] ) ? (string) $setup['salt'] : '',
-				'expires'          => P2Flux_WC_Webhook::reusable_until( $setup ),
+				'expires'          => isset( $setup['expires_at'] ) ? (int) $setup['expires_at'] : time() + DAY_IN_SECONDS,
+				'reuse_until'      => P2Flux_WC_Webhook::reusable_until( $setup ),
 				'units'            => $units,
 				'period'           => $period,
 				'recipient'        => $recipient,

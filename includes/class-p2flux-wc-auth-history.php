@@ -200,6 +200,19 @@ class P2Flux_WC_Auth_History {
 	}
 
 	/**
+	 * May this pending setup be shown to the customer again? Its signature is accepted until `expires`
+	 * (the token's own expiry), but a checkout opened near the end of its signing window cannot be
+	 * signed. A record from before 1.4.0 has no `reuse_until` and is never offered again.
+	 *
+	 * @param array<string,mixed> $pending From pending().
+	 * @param int                 $margin  Seconds that must still be left.
+	 * @return bool
+	 */
+	public static function reusable( array $pending, $margin = 0 ) {
+		return isset( $pending['reuse_until'] ) && (int) $pending['reuse_until'] > time() + $margin;
+	}
+
+	/**
 	 * The pending setup, if one is still live.
 	 *
 	 * @param WC_Subscription|WC_Order $subscription Subscription.
