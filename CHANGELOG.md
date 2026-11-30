@@ -56,8 +56,8 @@
   the other request dies.
 - A native subscription whose renewal could not be reconciled no longer stops for good. The order stays open for
   reconciliation and review, and the schedule moves on to the next renewal. Orders that need a human are listed in
-  an admin notice on WooCommerce screens. After an update the plugin checks once for reconciling orders of any age
-  without a job, and for native subscriptions without one.
+  an admin notice on WooCommerce screens. After an update the plugin checks once for open (unpaid, not cancelled or
+  refunded) reconciling orders of any age without a job, and for native subscriptions without one.
 - The daily sweep rebuilds lost jobs: retries of WooCommerce Subscriptions renewals still in balance retries or a
   transient retry, and the next renewal job of active and on-hold native subscriptions.
 - A renewal refused because the amount no longer covers P2Flux's fees (`AMOUNT_BELOW_FEES`) no longer offers the
