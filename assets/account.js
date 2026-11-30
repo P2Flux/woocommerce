@@ -107,26 +107,34 @@
 
 		// The new authorization is a claim until the store has checked it against P2Flux; the
 		// window stays open showing "payment pending" until it hears back.
-		post( config.ajax.reauthorized, { subscription_capability: data.subscription || '' } ).then( function ( response ) {
-			var result = response && response.data ? response.data : {};
+		( function send() {
+			post( config.ajax.reauthorized, { subscription_capability: data.subscription || '' } ).then( function ( response ) {
+				var result = response && response.data ? response.data : {};
 
-			if ( 'finalized' === result.status ) {
-				if ( popup && ! popup.closed ) {
-					popup.postMessage( { type: 'p2flux.finalized', tx_hash: result.tx_hash || undefined }, origin );
+				if ( 'pending' === result.status && 'BUSY' === result.code ) {
+					// Another request is storing this signature right now: ask again in a moment.
+					window.setTimeout( send, 5000 );
+					return;
 				}
-				say( result.message || config.i18n.reauthorized );
-				window.setTimeout( function () {
-					window.location.reload();
-				}, 2500 );
-				return;
-			}
 
-			if ( popup && ! popup.closed ) {
-				popup.postMessage( { type: 'p2flux.activation_failed', code: result.code || 'UNKNOWN' }, origin );
-			}
-			button.disabled = false;
-			say( result.message || config.i18n.failed );
-		} );
+				if ( 'finalized' === result.status ) {
+					if ( popup && ! popup.closed ) {
+						popup.postMessage( { type: 'p2flux.finalized', tx_hash: result.tx_hash || undefined }, origin );
+					}
+					say( result.message || config.i18n.reauthorized );
+					window.setTimeout( function () {
+						window.location.reload();
+					}, 2500 );
+					return;
+				}
+
+				if ( popup && ! popup.closed ) {
+					popup.postMessage( { type: 'p2flux.activation_failed', code: result.code || 'UNKNOWN' }, origin );
+				}
+				button.disabled = false;
+				say( result.message || config.i18n.failed );
+			} );
+		}() );
 	} );
 
 	walletFlow( document.getElementById( 'p2flux-revoke' ), config.ajax.session, 'cancel', function ( data ) {

@@ -502,6 +502,15 @@ $made = count( p2flux_test_calls( '/v1/subscriptions' ) );
 $sent = account( 'reauth', $subscription );
 check( 'a setup inside its signing window is offered again, not made again', 'p2setup2.new' === $sent['data']['token'] && $made === count( p2flux_test_calls( '/v1/subscriptions' ) ) );
 
+echo "\nre-authorization while another request holds the subscription lock: pending, not failed\n";
+list( $subscription, $renewal ) = scenario( 170, 'auth-busy' );
+P2Flux_WC_Collection::set( $subscription, P2Flux_WC_Collection::REAUTH_REQUIRED, array( 'renewal_order_id' => 0 ) );
+P2Flux_WC_Auth_History::set_pending( $subscription, array( 'purpose' => 'reauth', 'setup_token' => 'p2setup2.busy', 'salt' => '0x5d', 'expires' => time() + 3600, 'reuse_until' => time() + 600, 'units' => 12990000, 'period' => 2419200, 'recipient' => '0x' . str_repeat( '11', 20 ), 'environment' => 'test', 'order_id' => 0, 'replaces_auth_id' => 'auth-busy' ) );
+$held = P2Flux_WC_Lock::acquire( P2Flux_WC_Subscriptions::lock_key( $subscription ) );
+$sent = account( 'reauthorized', $subscription, array( 'subscription_capability' => 'p2s2.busy' ) );
+check( 'the page is told pending (it asks again), not failed', true === $sent['success'] && 'pending' === $sent['data']['status'] && 'BUSY' === $sent['data']['code'], wp_json_encode( $sent['data'] ) );
+P2Flux_WC_Lock::release( P2Flux_WC_Subscriptions::lock_key( $subscription ), $held );
+
 echo "\nnotes and logs never carry a capability\n";
 
 $leaked = false;

@@ -27,7 +27,8 @@ class P2Flux_WC_Activation {
 	 * @param WC_Subscription $subscription Subscription.
 	 * @param WC_Order        $order        Parent order.
 	 * @param string          $capability   The p2s2 reference from the checkout.
-	 * @return true|WP_Error Error codes are the bare CODEs the hosted checkout knows how to phrase.
+	 * @return true|WP_Error Error codes are the bare CODEs the hosted checkout knows how to phrase; BUSY
+	 *                       (the lock is held) is not a failure and is never shown to it.
 	 */
 	public static function store( $subscription, $order, $capability ) {
 		$outcome = P2Flux_WC_Lock::with(
@@ -118,8 +119,9 @@ class P2Flux_WC_Activation {
 		);
 
 		if ( false === $outcome ) {
-			// Another request holds the lock - almost certainly the same customer's double-click.
-			return new WP_Error( 'INVALID_SUBSCRIPTION' );
+			// Another request holds the lock - the same customer's double-click, or the webhook storing this
+			// signature right now. Not a failure: the caller asks again.
+			return new WP_Error( 'BUSY' );
 		}
 
 		return $outcome;

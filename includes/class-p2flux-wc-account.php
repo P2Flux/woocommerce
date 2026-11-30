@@ -314,7 +314,8 @@ class P2Flux_WC_Account {
 		unset( $capability );
 
 		if ( is_wp_error( $stored ) ) {
-			wp_send_json_success( array( 'status' => 'failed', 'code' => $stored->get_error_code() ) );
+			// BUSY: another request is storing it right now, and the page asks again.
+			wp_send_json_success( array( 'status' => 'BUSY' === $stored->get_error_code() ? 'pending' : 'failed', 'code' => $stored->get_error_code() ) );
 		}
 
 		if ( ! $order ) {

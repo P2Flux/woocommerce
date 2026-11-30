@@ -589,6 +589,18 @@ P2Flux_WC_Periods::set_state( $auth['id'], 0, P2Flux_WC_Periods::SETTLED );
 list( $out ) = collect( $sub, $parent->get_id() );
 check( 'and once its period is settled, already paid', 'finalized' === P2Flux_WC_Activation::to_page_result( $out, $parent )['status'] && 0 === count( p2flux_test_calls( '/v1/charges' ) ), $out['code'] );
 
+echo "\nthe browser hand-off arrives while the webhook holds the subscription lock: busy, not failed\n";
+$bparent        = p2flux_test_register_order( new P2Flux_Test_Native_Order( $GLOBALS['p2flux_test_next_order']++, 'pending' ) );
+$bparent->total = '10.00';
+$bsub           = P2Flux_WC_Native_Subscription::create( array( 'user_id' => 1, 'product_id' => 77, 'parent_order_id' => $bparent->get_id(), 'amount_units' => 10000000, 'amount_display' => '10.000000', 'product_name' => 'Test plan', 'interval_type' => 'day', 'env' => 'test', 'recipient' => $RECIPIENT ) );
+$bparent->update_meta_data( P2Flux_WC_Subscriptions::NATIVE_META, $bsub->get_id() );
+P2Flux_WC_Auth_History::set_pending( $bsub, array( 'purpose' => 'initial', 'setup_token' => 'p2setup2.busy', 'salt' => '77', 'expires' => time() + 600, 'units' => 10000000, 'period' => 60, 'recipient' => $RECIPIENT, 'environment' => 'test', 'order_id' => $bparent->get_id(), 'allowance' => 'unlimited', 'contract_version' => 2 ) );
+$held   = P2Flux_WC_Lock::acquire( P2Flux_WC_Subscriptions::lock_key( $bsub ) );
+$stored = P2Flux_WC_Activation::store( $bsub, $bparent, 'p2s2.busy' );
+check( 'store() under a held lock answers BUSY', is_wp_error( $stored ) && 'BUSY' === $stored->get_error_code(), is_wp_error( $stored ) ? $stored->get_error_code() : 'stored' );
+check( 'and the webhook asks P2Flux to send it again (503)', 503 === P2Flux_WC_Webhook::apply( $bsub, $bparent, 'p2s2.busy' ) );
+P2Flux_WC_Lock::release( P2Flux_WC_Subscriptions::lock_key( $bsub ), $held );
+
 echo "\n{$checks} checks, {$failures} failures\n";
 if ( $failures ) {
 	exit( 1 );

@@ -176,7 +176,8 @@
 				if ( 'confirming' === result.status || 'pending' === result.status ) {
 					say( config.i18n.confirming, 'busy' );
 					window.setTimeout( function () {
-						activate( '' );
+						// BUSY: the signature was not stored yet (another request held the lock), so send it again.
+						activate( 'BUSY' === result.code ? capability : '' );
 					}, 5000 );
 					return;
 				}

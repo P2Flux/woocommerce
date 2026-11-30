@@ -236,6 +236,10 @@ class P2Flux_WC_Ajax {
 			$stored = P2Flux_WC_Activation::store( $subscription, $order, $capability );
 			unset( $capability );
 
+			if ( is_wp_error( $stored ) && 'BUSY' === $stored->get_error_code() ) {
+				// Being stored by another request right now: the page asks again.
+				wp_send_json_success( array( 'status' => 'pending', 'code' => 'BUSY' ) );
+			}
 			if ( is_wp_error( $stored ) ) {
 				// The checkout window is still open and waiting. It composes the customer-facing
 				// sentence itself from this bare code - a merchant page names a failure, it never

@@ -193,7 +193,7 @@ class P2Flux_WC_Webhook {
 				$code = $stored->get_error_code();
 				P2Flux_WC_Logger::log( 'subscription webhook not applied', array( 'order' => $order->get_id(), 'code' => $code ) );
 				// Somebody else is storing it right now, or the store cannot keep it yet: P2Flux sends it again.
-				return in_array( $code, array( 'INVALID_SUBSCRIPTION', 'ENCRYPTION_UNAVAILABLE' ), true ) ? 503 : 200;
+				return in_array( $code, array( 'BUSY', 'INVALID_SUBSCRIPTION', 'ENCRYPTION_UNAVAILABLE' ), true ) ? 503 : 200;
 			}
 		}
 
