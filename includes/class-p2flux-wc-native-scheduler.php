@@ -576,6 +576,8 @@ class P2Flux_WC_Native_Scheduler {
 			if ( ! $subscription || $next < 1 || $next > time() ) {
 				return 0;
 			}
+			// This job collects the eligible cycle now; the job resume() queued for it would send it again.
+			self::unschedule( $subscription );
 			$cycle = (int) $subscription->get( 'cycle' ) + 1;
 		}
 

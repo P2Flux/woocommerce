@@ -601,6 +601,27 @@ check( 'store() under a held lock answers BUSY', is_wp_error( $stored ) && 'BUSY
 check( 'and the webhook asks P2Flux to send it again (503)', 503 === P2Flux_WC_Webhook::apply( $bsub, $bparent, 'p2s2.busy' ) );
 P2Flux_WC_Lock::release( P2Flux_WC_Subscriptions::lock_key( $bsub ), $held );
 
+echo "\na late renewal job collects the eligible cycle once, not once more from the job resume() queued\n";
+list( $sub, $parent, $auth ) = native_signup( 5 );
+p2flux_test_respond( '/v1/charges', array( 'status' => 'CHARGED', 'ok' => true, 'action' => 'SUCCESS', 'tx_hash' => '0x' . str_repeat( '39', 32 ), 'period_index' => 0 ) );
+collect( $sub, $parent->get_id() );
+$start = time() - 605;
+P2Flux_WC_Auth_History::activate( $sub, array_merge( $auth, array( 'start' => $start, 'cap' => P2Flux_WC_Crypto::encrypt( 'p2s2.capability' ) ) ) );
+$sub = P2Flux_WC_Native_Subscription::load( $sub->get_id() );
+$sub->set_timestamp( 'schedule_anchor', $start ); $sub->set_timestamp( 'next_payment_at', $start + 60 ); $sub->save();
+$GLOBALS['p2flux_test_scheduled'] = array( array( 'hook' => P2Flux_WC_Native_Scheduler::HOOK, 'order' => $sub->get_id(), 'delay' => 0, 'time' => time() - 5, 'group' => 'p2flux', 'status' => 'running' ) );
+p2flux_test_respond( '/v1/charges', array( 'error' => 'INSUFFICIENT_BALANCE', 'action' => 'CUSTOMER_ACTION_REQUIRED' ), 400 );
+$GLOBALS['p2flux_test_calls'] = array();
+P2Flux_WC_Native_Scheduler::renewal( $sub->get_id() );
+$GLOBALS['p2flux_test_scheduled'] = array_values( array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) { return 'running' !== p2flux_test_job_status( $j ); } ) );
+// Whatever native job is left pending runs next, as Action Scheduler would a moment later.
+foreach ( p2flux_test_native_jobs( $sub->get_id() ) as $j ) {
+	if ( ( $j['time'] ?? time() + $j['delay'] ) <= time() + 1 ) {
+		P2Flux_WC_Native_Scheduler::renewal( $sub->get_id() );
+	}
+}
+check( 'one failed attempt, then the dunning ladder (no immediate second charge)', 1 === count( p2flux_test_calls( '/v1/charges' ) ), count( p2flux_test_calls( '/v1/charges' ) ) . ' charge calls' );
+
 echo "\n{$checks} checks, {$failures} failures\n";
 if ( $failures ) {
 	exit( 1 );
