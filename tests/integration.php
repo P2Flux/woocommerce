@@ -511,6 +511,22 @@ $sent = account( 'reauthorized', $subscription, array( 'subscription_capability'
 check( 'the page is told pending (it asks again), not failed', true === $sent['success'] && 'pending' === $sent['data']['status'] && 'BUSY' === $sent['data']['code'], wp_json_encode( $sent['data'] ) );
 P2Flux_WC_Lock::release( P2Flux_WC_Subscriptions::lock_key( $subscription ), $held );
 
+echo "\nAMOUNT_BELOW_FEES: no re-authorization at the same amount is offered (it would be refused the same way)\n";
+list( $subscription, $renewal ) = scenario( 180, 'auth-fees2', 2419200, array( 'contract_version' => 2 ) );
+p2flux_test_respond( '/v1/charges', array( 'error' => 'AMOUNT_BELOW_FEES', 'action' => 'INVALID_REQUEST' ), 400 );
+P2Flux_WC_Charger::collect( $subscription->get_id(), $renewal->get_id() );
+check( 'the refusal asks for a new authorization', P2Flux_WC_Collection::REAUTH_REQUIRED === P2Flux_WC_Collection::get( $subscription )['state'] );
+check( 'and the order note says the price must be raised first', 1 === count( array_filter( $renewal->notes, static function ( $n ) { return false !== strpos( $n, 'until the subscription price is raised' ); } ) ) );
+// Without the renewal order the setup is made without the webhook (this fake store has no public address).
+P2Flux_WC_Collection::set( $subscription, P2Flux_WC_Collection::REAUTH_REQUIRED, array( 'renewal_order_id' => 0 ) );
+p2flux_test_respond( '/v1/subscriptions', array( 'setup_token' => 'p2setup2.same', 'salt' => '0x5e', 'expires_at' => time() + 86400, 'checkout_valid_until' => time() + 900 ) );
+p2flux_test_reset_calls();
+$sent = account( 'reauth', $subscription );
+check( 'My Account makes no setup for the same amount', false === $sent['success'] && 0 === count( p2flux_test_calls( '/v1/subscriptions' ) ), wp_json_encode( $sent ) );
+$subscription->total = '19.99';
+$sent = account( 'reauth', $subscription );
+check( 'once the store raises the price, the new amount can be authorized', true === $sent['success'] && 'p2setup2.same' === $sent['data']['token'] );
+
 echo "\nnotes and logs never carry a capability\n";
 
 $leaked = false;

@@ -194,7 +194,7 @@ class P2Flux_WC_Renewal {
 					'note'         => 'RECIPIENT_SANCTIONED' === $status
 						? 'P2Flux cannot send payments to this store\'s receiving wallet: it is on the U.S. OFAC sanctions list. No transaction was submitted. Check the wallet in the P2Flux settings.'
 						: ( 'AMOUNT_BELOW_FEES' === $status
-							? 'P2Flux refused this charge: at the current P2Flux fee rates the subscription amount no longer covers the fees. No transaction was submitted. Raise the price, or have the customer authorize again.'
+							? 'P2Flux refused this charge: at the current P2Flux fee rates the subscription amount no longer covers the fees. No transaction was submitted, and none will be until the subscription price is raised; the customer then authorizes the new amount from their account.'
 							: sprintf( 'P2Flux refused this charge as invalid (%s). Retrying cannot fix it.', $status ) ),
 					'admin'        => true,
 				)

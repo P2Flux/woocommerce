@@ -105,7 +105,9 @@ class P2Flux_WC_Account {
 			echo '<button type="button" class="button p2flux-btn p2flux-btn--quiet" id="p2flux-retry">' . esc_html__( 'Try the payment again', 'p2flux-for-woocommerce' ) . '</button></div>';
 		}
 
-		if ( P2Flux_WC_Collection::REAUTH_REQUIRED === $collection['state'] ) {
+		if ( P2Flux_WC_Collection::REAUTH_REQUIRED === $collection['state'] && self::below_fees( $subscription ) ) {
+			echo '<p class="p2flux-note">' . esc_html__( 'P2Flux can no longer collect this subscription: its amount does not cover the current fees. Nothing is collected; the store has to change the price before you can authorize again.', 'p2flux-for-woocommerce' ) . '</p>';
+		} elseif ( P2Flux_WC_Collection::REAUTH_REQUIRED === $collection['state'] ) {
 			$units = P2Flux_WC_Money::to_units( $subscription->get_total(), '' !== (string) $subscription->get_meta( '_p2flux_rate' ) ? (string) $subscription->get_meta( '_p2flux_rate' ) : '1' );
 			echo '<p class="p2flux-note">' . esc_html(
 				sprintf(
@@ -223,6 +225,10 @@ class P2Flux_WC_Account {
 
 		if ( ! $active || P2Flux_WC_Collection::REAUTH_REQUIRED !== $collection['state'] ) {
 			wp_send_json_error( array( 'message' => __( 'This subscription does not need a new authorization.', 'p2flux-for-woocommerce' ) ), 400 );
+		}
+
+		if ( self::below_fees( $subscription ) ) {
+			wp_send_json_error( array( 'message' => __( 'P2Flux can no longer collect this amount: it does not cover the current fees. The store has to change the price first.', 'p2flux-for-woocommerce' ) ), 400 );
 		}
 
 		$rate   = (string) $subscription->get_meta( '_p2flux_rate' );
@@ -474,6 +480,23 @@ class P2Flux_WC_Account {
 		}
 
 		return $subscription;
+	}
+
+	/**
+	 * Was the last charge refused because the amount does not cover P2Flux's fees, with the price still
+	 * the one the customer authorized? A new signature for the same amount is refused the same way (and
+	 * v1's fees are higher than v2's), so there is nothing for the customer to authorize until the store
+	 * changes the price.
+	 *
+	 * @param WC_Subscription $subscription Subscription.
+	 * @return bool
+	 */
+	private static function below_fees( $subscription ) {
+		$active = P2Flux_WC_Auth_History::active( $subscription );
+		$rate   = (string) $subscription->get_meta( '_p2flux_rate' );
+
+		return $active && 'AMOUNT_BELOW_FEES' === P2Flux_WC_Collection::get( $subscription )['reason']
+			&& P2Flux_WC_Money::to_units( $subscription->get_total(), '' !== $rate ? $rate : '1' ) === (int) $active['units'];
 	}
 
 	/**
