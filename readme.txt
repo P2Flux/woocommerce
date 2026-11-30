@@ -310,7 +310,16 @@ working while new ones use the new key.
 * No-ETH checkout costs you 0.05 USDC per payment made that way (was 0.10 USDC). The fee on one-time payments stays 1%. Private payments with Hinkal stay on the earlier contracts for now, at the same 1%.
 * Each order records which P2Flux contracts it was paid on, and the P2Flux box on the order shows its fees.
 * Subscriptions signed on a phone are now activated: P2Flux tells the store about the signature through a webhook, so the first payment is collected even when the customer finished in a phone wallet's browser. Needs a public https store address. Re-authorizations from My Account use the same webhook.
-* A subscription checkout is offered again only while it can still be signed (about 15 minutes), not for a day.
+* A subscription checkout is offered again only while it can still be signed (about 15 minutes), not for a day. A signature is still accepted until the setup expires, so a late signature is not lost.
+* The webhook collects the first payment of a subscription signed on a phone.
+* Background jobs that ask for their own follow-up (a payment still confirming, the next renewal) get one at once instead of at the next daily check.
+* The payment page no longer says "failed" while the first payment is still confirming, or while the same signature is being stored by another request; it keeps checking.
+* A renewal that runs late after downtime is attempted once, not twice.
+* A subscription whose renewal could not be confirmed no longer stops renewing. Orders that need your review are listed in a notice on WooCommerce screens.
+* The daily check rebuilds lost retry and renewal jobs, and after an update the plugin checks once for orders and subscriptions that lost theirs.
+* A renewal refused because its amount no longer covers the P2Flux fees no longer asks the customer to re-authorize the same amount; raise the price first.
+* A refund confirmed twice at the same moment is recorded once.
+* The webhook receiver asks P2Flux for its signing keys at most about once an hour instead of on every request.
 * A new filter, `p2flux_wc_subscription_webhook_url`, for stores behind a proxy.
 * FAQ: moving from DePay or Coinbase Commerce.
 * Bundled P2Flux PHP SDK updated to v0.16.0.

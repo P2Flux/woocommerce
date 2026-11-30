@@ -36,6 +36,37 @@
   outstanding renewal order to hang it on (not end-to-end tested on Sepolia yet).
 - The webhook receiver catches the vendored SDK's exception class (a bad signature answered 503, now 400); new
   filter `p2flux_wc_subscription_webhook_url` for a store behind a proxy or a test relay.
+- The webhook collects the first payment. It stored the authorization and then looked for it on the copy of the
+  subscription it had loaded before storing, found none, and never charged (found in the Sepolia release test).
+- A background job that asks for its own follow-up gets one. Action Scheduler counts the job that is running as
+  scheduled, so a reconciliation still confirming got no next attempt, and a native renewal collected inside its
+  own job left the subscription without a next renewal job until the daily sweep.
+- A signature is accepted until the setup itself expires (a day), as in 1.3.x. Earlier 1.4.0 builds stopped
+  accepting it two minutes before the end of the signing window, so a late signature or a retried webhook was
+  dropped, and a re-authorization was silently discarded while the customer was told it worked. The shorter time
+  now only decides whether a setup is offered again (`reuse_until`); a setup stored by 1.3.1 is still accepted but
+  never offered again.
+- The pay page no longer says "failed" while the first charge is confirming, and says "paid" once it settled.
+- A signature that arrives while another request is storing it (a double click, or the webhook at the same
+  moment) is no longer reported as failed: the pay page and My Account try again in 5 seconds, the webhook answers
+  503 so P2Flux sends it again.
+- A late native renewal is attempted once. The job that caught up after downtime charged the current cycle and
+  also queued a second job that charged it again seconds later (two dunning attempts used for one renewal).
+- A webhook that finds the first charge busy schedules a retry in 60 seconds, so the first payment is not lost if
+  the other request dies.
+- A native subscription whose renewal could not be reconciled no longer stops for good. The order stays open for
+  reconciliation and review, and the schedule moves on to the next renewal. Orders that need a human are listed in
+  an admin notice on WooCommerce screens. After an update the plugin checks once for reconciling orders of any age
+  without a job, and for native subscriptions without one.
+- The daily sweep rebuilds lost jobs: retries of WooCommerce Subscriptions renewals still in balance retries or a
+  transient retry, and the next renewal job of active and on-hold native subscriptions.
+- A renewal refused because the amount no longer covers P2Flux's fees (`AMOUNT_BELOW_FEES`) no longer offers the
+  customer a re-authorization at the same amount, which would be refused the same way. The store must change the
+  price first; the order note says so.
+- A verified refund is booked under a lock, so two verifications at once (two admins, a double click) record one
+  WooCommerce refund.
+- The webhook receiver keeps P2Flux's signing keys for an hour instead of fetching them on every request, and an
+  event for another setup (wrong salt) is answered without asking the API.
 
 ## 1.3.1 — 2026-11-09
 

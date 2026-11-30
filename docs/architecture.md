@@ -345,6 +345,13 @@ path, which marks the period MANUAL), counts the miss for diagnostics, clears du
 subscription **on hold**. Nothing cancels automatically. When the clock reaches a later cycle, at most
 one currently eligible cycle is attempted; every older one is recorded as skipped in one note. Long
 downtime creates no historical orders. Only a person cancels.
+A renewal order still reconciling when its period passes is not marked missed (reconciliation pays it
+if the money moved, or flags it `_p2flux_needs_attention`, listed in an admin notice); the schedule
+resumes past it.
+
+**Known limit: server clock jumps.** Periods, windows and reuse deadlines are read from the server's
+`time()` as it is. A clock that jumps by more than the grace can misplace a renewal (a jump back delays
+it, a jump forward can skip a cycle as missed); not handled in 1.4.0.
 
 **Emails.** Two `WC_Email` classes: action required (balance, allowance, re-authorization, missed - once
 per order per reason, never while confirming or reconciling) and cancellation (never for an expired
