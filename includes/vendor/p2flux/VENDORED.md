@@ -1,6 +1,6 @@
 # Vendored: p2flux/sdk-php
 
-Source: https://github.com/P2Flux/sdk-php at `v0.15.0` (commit `5f6f5928f0712bd801dd2bc19feb733f40aad43b`), copied by `dev/vendor-sdk.sh`
+Source: https://github.com/P2Flux/sdk-php at `v0.16.0` (commit `3f94c5b0fdeb7eb2c4f984ec7848bfb24f7c6942`), copied by `dev/vendor-sdk.sh`
 from the tag itself, not from a working tree.
 
 Two edits, both mechanical:

@@ -101,6 +101,12 @@ final class P2FluxClient
         'INVALID_EXTRA_DATA' => 'INVALID_REQUEST',
         // A settled intent cannot settle twice; retrying will not change the answer.
         'PAYMENT_ALREADY_PROCESSED' => 'INVALID_REQUEST',
+        /* Contracts v2: these exact terms were settled through ANOTHER P2Flux contract (v1 or v2). Not
+         * paid: a duplicate or unrelated settlement for the merchant to sort out. */
+        'SETTLED_ELSEWHERE' => 'INVALID_REQUEST',
+        /* RecurringV2: at the current registry rates the amount no longer covers the fees. The
+         * subscription is still valid - raise the price or have the payer sign again. */
+        'AMOUNT_BELOW_FEES' => 'INVALID_REQUEST',
         // The transaction may still be propagating or mining - the same question can answer anew.
         'TRANSACTION_NOT_FOUND' => 'RETRY_LATER',
         /* The customer's contract wallet costs more to validate than the API will spend. Only the
@@ -223,6 +229,24 @@ final class P2FluxClient
     public static function merchantTokenMessage(int $chainId, string $wallet, int $issuedAt, string $apiUrl): string
     {
         return "P2Flux merchant token\n\nThis signature only raises your P2Flux API limits. It moves no funds and approves nothing.\n\n"
+            . 'Wallet: ' . strtolower($wallet) . "\nAPI: " . self::origin($apiUrl) . "\nChain ID: " . $chainId . "\nIssued at: " . $issuedAt;
+    }
+
+    /**
+     * The exact text a receiving wallet signs (personal_sign) for setExchangeSeller(): turns "Pay from an
+     * exchange" on or off. `$action` is 'enable' or 'disable'; `$issuedAt` unix seconds, at most 5 minutes
+     * old and newer than the last one accepted. Same text as sdk-js and core.
+     */
+    public static function exchangeOptInMessage(int $chainId, string $wallet, string $action, int $issuedAt, string $apiUrl): string
+    {
+        if ($action !== 'enable' && $action !== 'disable') {
+            throw new \InvalidArgumentException("action must be 'enable' or 'disable'");
+        }
+        $notice = $action === 'enable'
+            ? 'Buyers may pay this wallet by withdrawing USDC from an exchange. It moves no funds and approves nothing.'
+            : 'Buyers may no longer pay this wallet from an exchange. It moves no funds and approves nothing.';
+
+        return "P2Flux: {$action} exchange payments\n\n{$notice}\n\n"
             . 'Wallet: ' . strtolower($wallet) . "\nAPI: " . self::origin($apiUrl) . "\nChain ID: " . $chainId . "\nIssued at: " . $issuedAt;
     }
 
@@ -438,8 +462,23 @@ final class P2FluxClient
      * Optional `merchant_ref` (your own number, rules as for createPayment()): carried in the signed
      * setup and echoed by resolveSubscription() and status(). Not part of any on-chain value.
      *
-     * @param array{recipient: string, amount: string, period: int, end?: int, allowance?: string|array{periods: int}, merchant_ref?: string} $terms
-     * @return array{setup_token: string, salt: string, amount: string, merchant_ref?: string, merchant_ref_verified?: bool, ...}
+     * Optional `notify_url` (public https): the moment the buyer signs, P2Flux POSTs a signed
+     * `subscription.created` event there with the subscription reference - from any device. USE IT: the
+     * checkout window's own message reaches your page only when the buyer finishes in the window your page
+     * opened, not in a phone wallet's browser. Answer it with handleSubscriptionCreated(). Refused with 429
+     * when your daily webhook budget is used up. Optional `return_url`: a checkout running alone shows
+     * "Back to <your host>" after signing, with `p2flux_subscription` (the public id) and `p2flux_status`
+     * (authorized | approval_needed | expired); it proves nothing - act on the webhook.
+     * The setup can be signed until `checkout_valid_until` (about 15 minutes): create a new one for every
+     * attempt, never reuse one. Store `salt`: it ties the webhook to THIS setup. Needs an API from 2026-11-21.
+     *
+     * Optional `contract_version` (1|2): 2 uses RecurringV2 (renewal fee from the on-chain fee registry, at
+     * least 1 USDC per period), only where the API has contracts v2 switched on - else INVALID_REQUEST with
+     * `raw['reason']` CONTRACTS_V2_UNAVAILABLE. The answer then carries `contract_version`, `fee_bps` and,
+     * when the registry has a change scheduled, `pending_change` / `pending_changes`. Omit it for v1.
+     *
+     * @param array{recipient: string, amount: string, period: int, end?: int, allowance?: string|array{periods: int}, merchant_ref?: string, notify_url?: string, return_url?: string, contract_version?: 1|2} $terms
+     * @return array{setup_token: string, salt: string, amount: string, expires_at: int, checkout_valid_until?: int, notify_url?: string, return_url?: string, merchant_ref?: string, merchant_ref_verified?: bool, contract_version?: 2, fee_bps?: int, pending_change?: array{fee_bps: int, fixed_network_fee_units: string, partner_rate: bool, effective_at: int}, pending_changes?: list<array{fee_bps: int, fixed_network_fee_units: string, partner_rate: bool, effective_at: int}>, ...}
      */
     public function createSubscription(array $terms): array
     {
@@ -557,8 +596,19 @@ final class P2FluxClient
      * merchant_ref (an older one refuses the field). Check the commitment with
      * P2FluxClient::checkMerchantRef() (no API call).
      *
-     * @param array{recipient: string, amount: string, gas_payment_mode?: 'native'|'payment_token', notify_url?: string, return_url?: string, private_payment?: 'hinkal', merchant_ref?: string} $terms
-     * @return array{intent: string, reference: string, amount: string, notify_url?: string, return_url?: string, private_payment?: 'hinkal', checkout_url?: string, merchant_ref?: string, merchant_ref_verified?: bool, reference_salt?: string, ...}
+     * `contract_version` is optional (1|2): 2 settles through the v2 contracts, only where the API has them
+     * switched on (else INVALID_REQUEST with `raw['reason']` CONTRACTS_V2_UNAVAILABLE). `gas_payment_mode`
+     * 'auto' (v2 only) lets the buyer pay gas in ETH or, without ETH, in USDC. The answer then carries
+     * `contract_version` and `fees` with the registry's `fee_bps`, `partner_rate` and, when a change is
+     * scheduled, `pending_change` / `pending_changes`. Omit it for v1.
+     *
+     * `confirmation` is optional: how long the payment must sit on chain before it counts as paid -
+     * 'standard' (default, about 6 s), 'fast' (under 1 s; a rare network reorg in that second could still
+     * undo it), 'safe' (about 100 s, for high value). Signed into the payment. Needs an API with
+     * confirmation levels (an older one refuses the field).
+     *
+     * @param array{recipient: string, amount: string, gas_payment_mode?: 'native'|'payment_token'|'auto', contract_version?: 1|2, notify_url?: string, return_url?: string, private_payment?: 'hinkal', merchant_ref?: string, confirmation?: 'standard'|'fast'|'safe'} $terms
+     * @return array{intent: string, reference: string, amount: string, notify_url?: string, return_url?: string, private_payment?: 'hinkal', checkout_url?: string, merchant_ref?: string, merchant_ref_verified?: bool, reference_salt?: string, contract_version?: 2, fees?: array{payment_fee_units: string, fixed_network_fee_units: string, merchant_net_units: string, fee_bps?: int, partner_rate?: bool, pending_change?: array<string, mixed>, pending_changes?: list<array<string, mixed>>}, ...}
      */
     public function createPayment(array $terms): array
     {
@@ -573,11 +623,89 @@ final class P2FluxClient
      * Refuses an expired intent (INTENT_EXPIRED) - expiry stops a payment being STARTED; it never
      * makes an existing settlement unverifiable.
      *
-     * @return array{intent?: string, recipient: string, amount: string, ...}
+     * `$sponsored` (v2 `auto` payments only, buyer without ETH): also price the sponsored payment.
+     *
+     * @return array{intent?: string, recipient: string, amount: string, contract_version?: 2, ...}
      */
-    public function resolvePayment(string $intent): array
+    public function resolvePayment(string $intent, bool $sponsored = false): array
     {
-        [$httpStatus, $body] = $this->post('/v1/payments/resolve', ['intent' => $intent]);
+        $payload = ['intent' => $intent];
+        if ($sponsored) {
+            $payload['sponsored'] = true;
+        }
+        [$httpStatus, $body] = $this->post('/v1/payments/resolve', $payload);
+        $this->throwIfError($httpStatus, $body);
+
+        return $body;
+    }
+
+    /**
+     * The buyer chose to pay from an exchange (a payment created with `'exchange' => true`): the exact
+     * amount (price plus unique cents), the seller's address and the window. Asking again returns the
+     * same order.
+     *
+     * @return array{reference: string, status: string, amount?: string, recipient?: string, expires_at?: int, ...}
+     */
+    public function startExchangePayment(string $intent): array
+    {
+        [$httpStatus, $body] = $this->post('/v1/payments/exchange', ['intent' => $intent]);
+        $this->throwIfError($httpStatus, $body);
+
+        return $body;
+    }
+
+    /**
+     * Where an exchange payment stands, from P2Flux's record (no chain read). The way to confirm an
+     * exchange webhook (`data.exchange` true): fulfil on `paid` or `overpaid` only. There is no single
+     * transaction to pass to verifyPayment().
+     *
+     * @return array{reference: string, status: string, received_units?: string, possible?: list<array<string, mixed>>, ...}
+     */
+    public function exchangePaymentStatus(string $intent): array
+    {
+        [$httpStatus, $body] = $this->post('/v1/payments/exchange/status', ['intent' => $intent]);
+        $this->throwIfError($httpStatus, $body);
+
+        return $body;
+    }
+
+    /**
+     * Seller only (merchantToken for the receiving wallet; a partner key is refused): count a possible payment
+     * (from `payment.possible`), or a late one, for this order. Refused once the order is paid.
+     *
+     * @return array{reference: string, status: string, ...}
+     */
+    public function acceptExchangePayment(string $intent, string $txHash, int $logIndex): array
+    {
+        [$httpStatus, $body] = $this->post('/v1/payments/exchange/accept', ['intent' => $intent, 'tx_hash' => $txHash, 'log_index' => $logIndex]);
+        $this->throwIfError($httpStatus, $body);
+
+        return $body;
+    }
+
+    /**
+     * Turn "Pay from an exchange" on or off for a receiving wallet: `signature` of exchangeOptInMessage()
+     * by that wallet with its `issued_at`, or neither when this client carries a merchantToken for it.
+     *
+     * @param array{wallet: string, action: 'enable'|'disable', issued_at?: int, signature?: string} $request
+     * @return array{wallet: string, exchange_enabled: bool}
+     */
+    public function setExchangeSeller(array $request): array
+    {
+        [$httpStatus, $body] = $this->post('/v1/exchange/sellers', $request);
+        $this->throwIfError($httpStatus, $body);
+
+        return $body;
+    }
+
+    /**
+     * Whether "Pay from an exchange" is on for a wallet. Public, no chain read.
+     *
+     * @return array{wallet: string, exchange_enabled: bool}
+     */
+    public function exchangeSellerStatus(string $wallet): array
+    {
+        [$httpStatus, $body] = $this->post('/v1/exchange/sellers/status', ['wallet' => $wallet]);
         $this->throwIfError($httpStatus, $body);
 
         return $body;
@@ -674,6 +802,7 @@ final class P2FluxClient
      * @return array{
      *     valid: bool,
      *     code?: string,
+     *     reason?: string,
      *     tx_hash?: string,
      *     block_number?: int,
      *     reference?: string,
@@ -965,7 +1094,9 @@ final class P2FluxClient
      * read it) and echoed by paymentLinkStatus() and the link's webhooks. The on-chain reference of a
      * link payment does not commit to it. A self-hosted checkout must be new enough to accept it.
      *
-     * @param array{kind: string, recipient: string, amount: string, label?: string, expires_at?: int, gas_payment_mode?: string, period?: int, periods?: int, suspend_after_days?: int, notify_url?: string, return_url?: string, private_payment?: 'hinkal', merchant_ref?: string} $terms
+     * `confirmation` (optional, once and reusable links only): as for createPayment(); not for subscriptions.
+     *
+     * @param array{kind: string, recipient: string, amount: string, label?: string, expires_at?: int, gas_payment_mode?: string, period?: int, periods?: int, suspend_after_days?: int, notify_url?: string, return_url?: string, private_payment?: 'hinkal', merchant_ref?: string, confirmation?: 'standard'|'fast'|'safe'} $terms
      * @return array{link: string, manage: string, kind: string, id: string, recipient: string, amount: string, amount_units: string, created_at: int, expires_at: int, return_url?: string, checkout_url?: string, merchant_ref?: string, merchant_ref_verified?: bool, ...}
      */
     public function createPaymentLink(array $terms): array
@@ -1184,6 +1315,86 @@ final class P2FluxClient
         return $no('UNKNOWN_EVENT');
     }
 
+    /**
+     * Answer a `subscription.created` webhook: the buyer signed the subscription you set up with
+     * createSubscription([... 'notify_url' => ...]). Pass the RAW body, the `p2flux-signature` header and the
+     * `salt` createSubscription() returned for the setup you are waiting on.
+     *
+     * Confirmed means: signed by P2Flux, for exactly that setup (salt), and the API itself reads the same
+     * terms out of the reference. `subscription` is then the reference charge() needs: store it and collect
+     * the first payment, idempotently on `dedupe_key` (the subscription id - the same subscription can be
+     * announced twice, the second time with `allowance_ready` true).
+     * The salt is what makes it yours: anyone can create a setup naming your wallet, your webhook and one of
+     * your order numbers at a lower price, so never act on `merchant_ref` alone.
+     * `allowance_ready` false is not "do not charge": try, and retry later on INSUFFICIENT_ALLOWANCE.
+     *
+     * Not confirmed (`confirmed => false`, with `reason`): answer 2xx and do nothing for NOT_YOUR_SETUP,
+     * TERMS_MISMATCH, UNKNOWN_EVENT and MALFORMED; answer 4xx/5xx for WEBHOOK_SIGNATURE_INVALID / WEBHOOK_TOO_OLD.
+     * Throws P2FluxException when the API cannot be asked right now: answer 5xx, P2Flux sends it again.
+     *
+     * @param array{salt: string, recipient?: string, amount_units?: string, period?: int, keys?: array<string, string>, tolerance_sec?: int} $expect
+     * @return array{confirmed: bool, event_id: string, type: string, reason?: string, dedupe_key?: string, subscription?: string, subscription_id?: string, payer?: string, allowance?: string, allowance_ready?: bool, merchant_ref?: string}
+     */
+    public function handleSubscriptionCreated(string $rawBody, string $signature, array $expect): array
+    {
+        $salt = is_string($expect['salt'] ?? null) ? $expect['salt'] : '';
+        if ($salt === '' || preg_match('/^\d{1,78}$/', $salt) !== 1) {
+            throw new \InvalidArgumentException('handleSubscriptionCreated needs the salt createSubscription() returned');
+        }
+        try {
+            $this->verifyWebhook($rawBody, $signature, array_intersect_key($expect, ['keys' => 1, 'tolerance_sec' => 1, 'now' => 1]));
+        } catch (P2FluxException $e) {
+            if ($e->action !== 'INVALID_REQUEST') {
+                throw $e;
+            }
+
+            return ['confirmed' => false, 'event_id' => '', 'type' => '', 'reason' => $e->status];
+        }
+        $event = json_decode($rawBody, true);
+        $eventId = is_array($event) && is_string($event['id'] ?? null) ? $event['id'] : '';
+        $type = is_array($event) && is_string($event['type'] ?? null) ? $event['type'] : '';
+        $data = is_array($event) && is_array($event['data'] ?? null) ? $event['data'] : [];
+        $no = static fn (string $reason): array => ['confirmed' => false, 'event_id' => $eventId, 'type' => $type, 'reason' => $reason];
+        if ($type !== 'subscription.created') {
+            return $no('UNKNOWN_EVENT');
+        }
+        if (!is_string($data['subscription'] ?? null) || !is_string($data['subscription_id'] ?? null) || !is_string($data['salt'] ?? null)) {
+            return $no('MALFORMED');
+        }
+        // Read locally first: an event for somebody else's setup costs no API call.
+        if (!hash_equals($salt, $data['salt'])) {
+            return $no('NOT_YOUR_SETUP');
+        }
+        // The reference is the API's own token: what IT says the terms are is what a charge will collect.
+        try {
+            $terms = $this->status($data['subscription'])['terms'] ?? null;
+        } catch (P2FluxException $e) {
+            if ($e->action === 'INVALID_REQUEST') {
+                return $no($e->status);
+            }
+            throw $e;
+        }
+        if (!is_array($terms) || !hash_equals($salt, (string) ($terms['salt'] ?? ''))) {
+            return $no('NOT_YOUR_SETUP');
+        }
+        $same = static fn (string $key, mixed $want): bool => $want === null || strtolower((string) ($terms[$key] ?? '')) === strtolower((string) $want);
+        if (!$same('recipient', $expect['recipient'] ?? null) || !$same('amount_units', $expect['amount_units'] ?? null) || !$same('period', $expect['period'] ?? null)) {
+            return $no('TERMS_MISMATCH');
+        }
+
+        return [
+            'confirmed' => true,
+            'event_id' => $eventId,
+            'type' => $type,
+            'dedupe_key' => strtolower($data['subscription_id']),
+            'subscription' => $data['subscription'],
+            'subscription_id' => strtolower($data['subscription_id']),
+            'payer' => strtolower((string) ($data['payer'] ?? '')),
+            'allowance' => is_string($data['allowance'] ?? null) ? $data['allowance'] : 'unconfirmed',
+            'allowance_ready' => ($data['allowance_ready'] ?? false) === true,
+        ] + (is_string($data['merchant_ref'] ?? null) ? ['merchant_ref' => $data['merchant_ref']] : []);
+    }
+
     /** "Collect now" for one subscriber of your subscription link. Same answers as charge(); never throws. */
     public function collectPaymentLink(string $manage, string $subscriptionId): ChargeResult
     {
@@ -1278,13 +1489,16 @@ final class P2FluxClient
 
     /**
      * Calldata that removes the token allowance entirely - stops every P2Flux subscription paid
-     * in that token from this wallet.
+     * in that token from this wallet. `$contractVersion` 2 removes the allowance given to RecurringV2
+     * instead (v2 subscriptions); the answer then names it as `spender`, with `contract_version`.
      *
+     * @param 1|2|null $contractVersion
      * @return array<string, mixed>
      */
-    public function prepareAllowanceRevocation(): array
+    public function prepareAllowanceRevocation(?int $contractVersion = null): array
     {
-        [$httpStatus, $body] = $this->post('/v1/allowances/revoke/prepare', []);
+        $payload = $contractVersion === null ? [] : ['contract_version' => $contractVersion];
+        [$httpStatus, $body] = $this->post('/v1/allowances/revoke/prepare', $payload);
         $this->throwIfError($httpStatus, $body);
 
         return $body;
