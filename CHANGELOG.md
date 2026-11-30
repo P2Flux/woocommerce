@@ -1,6 +1,24 @@
 # Changelog
 
-## 1.3.2 - unreleased
+## 1.4.0 - unreleased
+
+### Changed
+
+- **Contracts v2.** New one-time payments (native and No-ETH) and new subscription setups, re-authorizations
+  included, ask P2Flux for `contract_version: 2`: subscriptions 1.5% + 0.05 USDC per payment (was 2% + 0.10),
+  No-ETH one-time payments a fixed 0.05 USDC (was 0.10), one-time fee 1% as before. The version P2Flux answered
+  with is stored on the intent, the pending setup, the authorization record and each order
+  (`_p2flux_contract_version`); records from before 1.4.0 have none and are v1.
+- Existing subscriptions are untouched: a renewal sends only the signed capability, which binds its contract, so
+  a v1 subscription keeps renewing on v1 until the customer signs again. Cancellation, allowance restore and
+  refunds go through the capability or the intent as before.
+- Kept on v1: subscription setups under 1 USDC a period (RecurringV2 refuses them) and private (Hinkal) intents
+  (P2Flux refuses `private_payment` on v2). A deployment answering `CONTRACTS_V2_UNAVAILABLE` gets the same
+  request once more without the field.
+- The order box shows the fees by contract version; the No-ETH setting says 0.05 USDC; a renewal refused with
+  `AMOUNT_BELOW_FEES` gets its own note (no retry, as for every INVALID_REQUEST).
+- Vendored sdk-php v0.16.0 (from the tag).
+- readme: FAQ for stores moving from DePay or Coinbase Commerce.
 
 ### Fixed
 
@@ -14,6 +32,10 @@
 - **A subscription checkout was reused for up to a day**, although P2Flux lets a setup be signed for about 15
   minutes: a customer returning later met a checkout that could only refuse. A new setup is now made once the old
   one can no longer be signed.
+- Re-authorization at new terms from My Account also reaches the store through the webhook, when there is an
+  outstanding renewal order to hang it on (not end-to-end tested on Sepolia yet).
+- The webhook receiver catches the vendored SDK's exception class (a bad signature answered 503, now 400); new
+  filter `p2flux_wc_subscription_webhook_url` for a store behind a proxy or a test relay.
 
 ## 1.3.1 — 2026-11-09
 

@@ -6,7 +6,7 @@ Tested up to: 7.1
 Requires PHP: 8.1
 WC requires at least: 8.0
 WC tested up to: 11.0
-Stable tag: 1.3.1
+Stable tag: 1.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -50,12 +50,15 @@ product belongs to one of them, never both.
 
 = Fees =
 
-P2Flux takes 1% of a one-time payment, and 2% plus a fixed 0.10 USDC network fee on a recurring
+P2Flux takes 1% of a one-time payment, and 1.5% plus a fixed 0.05 USDC network fee on a recurring
 charge. On a renewal the gas is reimbursed out of the charge, capped by what the customer signed.
+Subscriptions started before version 1.4.0 keep 2% plus 0.10 USDC per renewal, the terms the
+customer signed, until the customer signs again. A subscription under 1 USDC per billing period
+also uses those earlier terms.
 
 A one-time payment's network fee is paid one of two ways. With "No-ETH checkout" on, the customer
-pays it in USDC on top of the price, so they need no ETH, and you pay an additional fixed 0.10 USDC
-out of the amount you receive: a 20.00 USDC order pays you 20.00 - 0.20 - 0.10 = 19.70 USDC. The
+pays it in USDC on top of the price, so they need no ETH, and you pay an additional fixed 0.05 USDC
+out of the amount you receive: a 20.00 USDC order pays you 20.00 - 0.20 - 0.05 = 19.75 USDC. The
 customer can still choose to pay the network fee in ETH themselves, and then you receive the price
 less 1%, as with "No-ETH checkout" off.
 
@@ -129,6 +132,26 @@ source are at https://github.com/P2Flux/woocommerce.
 Straight to the wallet you configure, in the same transaction the customer sends. P2Flux never holds
 it and cannot move it.
 
+= Moving from DePay? =
+
+DePay has announced that its services end on 31 December 2026 (see depay.com). DePay paid into your
+own wallet, and P2Flux does too, for 1% per one-time payment. P2Flux takes USDC on Base only, where
+DePay accepted more tokens and networks.
+
+To move: install this plugin, paste your Base wallet address (the same 0x address you used with
+DePay works), and try a payment in test mode on Base Sepolia. Then switch DePay off before
+31 December, once its last orders are complete.
+
+= Moving from Coinbase Commerce? =
+
+The Coinbase Commerce plugin for WooCommerce has been closed on WordPress.org since 5 October 2026
+(WordPress.org lists the closure as temporary, pending a review), and Coinbase has moved Commerce
+into Coinbase Business, which pays into a Coinbase account. P2Flux pays USDC on Base straight to
+your own wallet.
+
+To move: install this plugin, paste your Base wallet address, and try a payment in test mode on
+Base Sepolia. Then switch the Coinbase Commerce gateway off once its last orders are complete.
+
 = What happens if a customer closes the payment window? =
 
 Nothing is lost. The order keeps its payment instruction, the plugin checks whether the payment
@@ -159,7 +182,7 @@ Not with "No-ETH checkout" on (the default for new installs). The customer pays 
 network fee in USDC, signs once in their wallet, and P2Flux sends the transaction: their wallet
 needs USDC on Base and no ETH at all. The exact network fee is shown in the P2Flux window before
 they confirm. A customer who holds ETH on Base can choose "I have ETH on Base — pay the network fee
-in ETH" on the pay screen instead. The setting costs you an extra fixed 0.10 USDC per payment made
+in ETH" on the pay screen instead. The setting costs you an extra fixed 0.05 USDC per payment made
 that way (see Fees), and it does not apply to subscriptions. Stores upgraded from 1.0.0 keep it off
 until you turn it on under WooCommerce → Settings → Payments → P2Flux.
 
@@ -282,6 +305,16 @@ working while new ones use the new key.
 
 == Changelog ==
 
+= 1.4.0 =
+* Lower fees on new subscriptions: 1.5% plus 0.05 USDC per payment (was 2% plus 0.10 USDC), through the P2Flux v2 contracts. Subscriptions started before 1.4.0 keep the terms the customer signed (2% plus 0.10 USDC per renewal) and keep renewing exactly as before, until the customer signs again. Subscriptions under 1 USDC per billing period stay on the earlier terms.
+* No-ETH checkout costs you 0.05 USDC per payment made that way (was 0.10 USDC). The fee on one-time payments stays 1%. Private payments with Hinkal stay on the earlier contracts for now, at the same 1%.
+* Each order records which P2Flux contracts it was paid on, and the P2Flux box on the order shows its fees.
+* Subscriptions signed on a phone are now activated: P2Flux tells the store about the signature through a webhook, so the first payment is collected even when the customer finished in a phone wallet's browser. Needs a public https store address. Re-authorizations from My Account use the same webhook.
+* A subscription checkout is offered again only while it can still be signed (about 15 minutes), not for a day.
+* A new filter, `p2flux_wc_subscription_webhook_url`, for stores behind a proxy.
+* FAQ: moving from DePay or Coinbase Commerce.
+* Bundled P2Flux PHP SDK updated to v0.16.0.
+
 = 1.3.1 =
 * The payment page checks for the payment less often (at most once every 3 seconds per order), so busy shops make fewer calls to P2Flux. Normal payments are not slower.
 * After about 10 minutes the page stops checking on its own, says the payment is still being confirmed and offers the "Check my payment" button.
@@ -325,6 +358,9 @@ working while new ones use the new key.
 * Test mode on Base Sepolia.
 
 == Upgrade notice ==
+
+= 1.4.0 =
+New subscriptions and No-ETH payments cost less (P2Flux v2 contracts). Existing subscriptions keep their signed terms and renew as before. Fixes activation of subscriptions signed on a phone.
 
 = 1.1.0 =
 Adds No-ETH checkout, off on upgraded stores until you enable it (it costs 0.10 USDC per payment made that way). Catches duplicate payments and warns when background jobs stop running.
