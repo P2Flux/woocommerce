@@ -109,7 +109,7 @@ Faucets for Base Sepolia: [ETH](https://portal.cdp.coinbase.com/products/faucet)
 ### Vendoring the SDK
 
 ```bash
-dev/vendor-sdk.sh ../p2flux_sdk_php v0.7.3
+dev/vendor-sdk.sh ../p2flux_sdk_php v0.16.0
 ```
 
 Reads the files from the tag itself, never the SDK working tree, so a dirty or ahead-of-tag
