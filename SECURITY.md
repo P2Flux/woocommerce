@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report security issues privately to **contact@p2flux.com**. Do not open a public issue,
+Please report security issues privately to **security@p2flux.com**. Do not open a public issue,
 pull request or discussion for anything that could put funds, merchants or payers at risk.
 
 A useful report includes what is affected (repository, contract address or endpoint), how to
