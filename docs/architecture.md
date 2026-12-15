@@ -362,3 +362,35 @@ gateways filter, classic checkout validation, the Store API `p2flux_native` paym
 checkout validation, order-pay, and `woocommerce_valid_order_statuses_for_payment_complete` returning
 nothing for a native order with another method. Ordinary carts, one-time P2Flux orders and
 WCS-managed products are untouched.
+
+## USDT on Tron
+
+The same plugin takes USDT on Tron next to USDC on Base. `P2Flux_WC_Networks` holds the rules:
+
+- **The network is decided once and stored.** A one-time intent, a pending setup and an authorization record
+  carry `network: 'tron'`; an order paid on Tron carries `_p2flux_network` and `_p2flux_tx_id`. Absent means
+  Base - every record written before 1.5.0 - so an upgraded Base-only store reads exactly what it did and sends
+  exactly the same requests (tests/tron.php proves it against 1.4.0-shaped options and meta).
+- **Base58 is case-sensitive.** Tron addresses are compared and stored as typed; only 0x addresses are
+  lowercased (`normalize()`, `same_address()`).
+- **One order, paid once.** A store that takes both gets a picker at checkout; with no pick, the order is a Base
+  intent with `tron_recipient`, and the API decides which payment counts. Any other payment comes back
+  `PAYMENT_ALREADY_PROCESSED` / `PAID_ON_OTHER_NETWORK` and is flagged on the order for a refund, never applied.
+- **The Tron checkout window is silent.** It posts nothing to the pay page, so the page polls the store's
+  `check` endpoint for Tron and dual orders, and Tron subscriptions reach the store only through the
+  `subscription.created` webhook (no webhook, no Tron subscription).
+- **Period 0 is paid at signing.** A Tron subscription exists only after the customer paid its first period,
+  so the charger settles period 0 from `status()` (`last_charged_period`) instead of charging it; the period
+  claim still lets it pay one order only. `subscription.charged` names its transaction later.
+- **Tron renewals.** Charged on the Tron API (no merchant_ref). There is no `recoverCharge`: reconciliation
+  reads `status()`, and a charge that never landed is released for a new attempt after three looks - safe
+  because the contract collects a period once. Network-fee and relayer answers (`NETWORK_FEE_HIGH`,
+  `NETWORK_FEE_ABOVE_SIGNED_MAX`, `TOKEN_FEE_ENABLED`, `RELAYER_NOT_READY`, `RATE_LIMITED`) are a wait with
+  their own counter (`fee_wait`, at most a day), never a re-authorization or a customer email. These rules
+  apply only to results whose `network` is `tron`; Base decisions are unchanged.
+- **Refunds.** Tron intents are refunded on the Tron API through the same hosted refund page. A dual order paid
+  on Tron and Tron subscription payments cannot be refunded by the API yet: the box says so, nothing is
+  reserved or recorded.
+- **No restore, no hosted revoke on Tron.** My Account offers "Stop this subscription" (the store stops
+  collecting) and says the wallet's USDT approval stays until the customer removes it.
+

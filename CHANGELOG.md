@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased (USDT on Tron, branch feat/tron - not released)
+
+### Added
+
+- **USDT on Tron.** New settings: *Networks* (USDC on Base only - the default -, USDT on Tron only, or both)
+  and *Payout wallet on Tron* (checked as a Tron address with its checksum before it is saved). Each network is
+  offered only with a valid wallet; a Tron-only store needs no Base wallet. Same P2Flux fees on both networks.
+- A store that takes both shows a network picker in the classic and the block checkout. Without a pick (an
+  order paid later from its pay link) a one-time order is one Base order that also takes USDT, and the hosted
+  checkout offers both. One order, paid once: a payment on the other network is flagged for a refund.
+- One-time payments, subscriptions (WooCommerce Subscriptions and native), refunds and recovery on Tron. The
+  network and the Tron transaction id are stored on the order (`_p2flux_network`, `_p2flux_tx_id`) and named
+  in its notes; Tron transactions link to tronscan.org (nile.tronscan.org in test mode).
+- Tron subscriptions need the store to be reachable over https (P2Flux hands the subscription over by
+  webhook). The customer pays the first period when signing; renewals pay the Tron network fee from the
+  amount, up to the maximum the customer signed: the pay page shows that maximum and P2Flux's estimate.
+  Renewals held back by a high network fee or a paused relayer wait (hourly, at most a day, no customer
+  email). The subscription webhook also takes Tron's `subscription.charged`.
+- Filter `p2flux_wc_tron_api_url` for a store that points `p2flux_wc_api_url` at its own host.
+
+### Changed
+
+- The HTTP transport is `wp_remote_request` with the method and headers the SDK passes (Tron reads with GET).
+  A Base request is the same JSON POST as before.
+- A store upgraded from 1.4.0 behaves exactly as before: settings without the new keys are Base only, and
+  records without a network are Base.
+
+### Not yet (backend pending)
+
+- Refunding a Base order the customer paid in USDT, and refunding Tron subscription payments: the order box
+  says so and nothing is sent or recorded; refund from the Tron wallet by hand.
+- A second payment on the other network after the order is paid is only seen when the order is checked again
+  (no duplicate webhook yet).
+- Vendored sdk-php is an unreleased feat/tron commit; a release needs sdk-php v0.17.0 (release-check refuses it).
+
 ## 1.4.0 - 2026-12-01
 
 ### Changed
