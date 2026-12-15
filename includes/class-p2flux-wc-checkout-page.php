@@ -107,11 +107,13 @@ class P2Flux_WC_Checkout_Page {
 					<?php
 					echo esc_html(
 						sprintf(
-							/* translators: 1: exchange rate, 2: store currency code, 3: coin (USDC or USDT). */
-							__( 'Converted at 1 %3$s = %1$s %2$s.', 'p2flux-for-woocommerce' ),
+							'USDT' === $coin
+								/* translators: 1: exchange rate, 2: store currency code. */
+								? __( 'Converted at 1 USDT = %1$s %2$s.', 'p2flux-for-woocommerce' )
+								/* translators: 1: exchange rate, 2: store currency code. */
+								: __( 'Converted at 1 USDC = %1$s %2$s.', 'p2flux-for-woocommerce' ),
 							$rate,
-							get_woocommerce_currency(),
-							$coin
+							get_woocommerce_currency()
 						)
 					);
 					?>
@@ -378,6 +380,7 @@ class P2Flux_WC_Checkout_Page {
 				'closed'     => __( 'The wallet window closed. If you confirmed the payment, use the link below — do not pay a second time.', 'p2flux-for-woocommerce' ),
 				'checking'   => __( 'Looking for your payment on the blockchain…', 'p2flux-for-woocommerce' ),
 				'notFound'   => __( 'No payment has arrived yet. If you have just confirmed one, wait a moment and check again.', 'p2flux-for-woocommerce' ),
+				'review'     => __( 'A payment for this order has arrived, and the store confirms it by hand. Do not pay again; the store will be in touch.', 'p2flux-for-woocommerce' ),
 				'wait'       => __( 'Checked a moment ago. Please wait a few seconds and check again.', 'p2flux-for-woocommerce' ),
 				'stillConfirming' => __( 'Your payment is still being confirmed. Use the button below to check again — do not pay a second time.', 'p2flux-for-woocommerce' ),
 				'failed'     => __( 'That payment could not be completed. Nothing was taken from your wallet.', 'p2flux-for-woocommerce' ),

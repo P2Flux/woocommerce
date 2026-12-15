@@ -144,7 +144,14 @@ class P2Flux_WC_Lifecycle {
 		}
 
 		$expires = (int) $order->get_meta( '_p2flux_expires_at' );
-		if ( $expires && time() < $expires + 15 * MINUTE_IN_SECONDS ) {
+		$tron    = self::tron_possible( $order );
+		/* A USDT payment on Tron is still matched to its order for a day after the payment window (the Tron API's
+		 * late window); such an order waits that long. */
+		if ( $expires && time() < $expires + ( $tron ? DAY_IN_SECONDS : 15 * MINUTE_IN_SECONDS ) ) {
+			return false;
+		}
+		if ( $tron && ( $order->get_meta( '_p2flux_needs_attention' ) || P2Flux_WC_Jobs::flag_tron_signup( $order ) ) ) {
+			// A person decides: P2Flux reported a payment it could not settle here, or a Tron signup it never confirmed.
 			return false;
 		}
 
@@ -152,6 +159,26 @@ class P2Flux_WC_Lifecycle {
 		$order->save();
 
 		return true;
+	}
+
+	/**
+	 * Could a USDT payment on Tron exist for this unpaid order? A Tron subscription signup (the order names the
+	 * network before it is paid), or an order with a Tron intent or a Base intent that also takes USDT.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return bool
+	 */
+	public static function tron_possible( $order ) {
+		if ( P2Flux_WC_Networks::TRON === (string) $order->get_meta( P2Flux_WC_Networks::PAID_META ) ) {
+			return true;
+		}
+		foreach ( P2Flux_WC_Intents::all( $order ) as $item ) {
+			if ( P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $item ) || ! empty( $item['tron_recipient'] ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

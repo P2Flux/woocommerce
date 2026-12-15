@@ -143,7 +143,15 @@ class P2Flux_WC_Charger {
 			return self::refused( 'TERMS_CHANGED', 'The subscription terms changed and must be authorized again.' );
 		}
 
-		$period = self::expected_period( $authorization );
+		/*
+		 * Tron: the order that activated the authorization (the signup, or the renewal a re-authorization was made
+		 * for) owns period 0 - the customer paid it when signing - whatever the clock says. Activation can come a
+		 * period or more later (webhook retries, a store that was down, 60-second test periods); taking the clock's
+		 * period would charge that order again and leave period 0's payment with no order.
+		 */
+		$tron_first = P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $authorization )
+			&& (int) ( $authorization['activated_order'] ?? 0 ) === (int) $order_id;
+		$period     = $tron_first ? 0 : self::expected_period( $authorization );
 
 		/*
 		 * The engine's say on WHICH period this order may use. WooCommerce Subscriptions owns its own
@@ -152,7 +160,8 @@ class P2Flux_WC_Charger {
 		 * window: a period that has opened too early waits, one that has passed is never charged for
 		 * an older invoice, and an expired signup never charges at all.
 		 */
-		$gate = P2Flux_WC_Subscriptions::charge_gate( $subscription, $order, $period );
+		// Nothing is charged for Tron's period 0, so no billing window applies to it.
+		$gate = $tron_first ? true : P2Flux_WC_Subscriptions::charge_gate( $subscription, $order, $period );
 		if ( true !== $gate ) {
 			P2Flux_WC_Logger::log( 'charge refused by the engine gate', array( 'reason' => $gate['code'], 'order' => $order_id, 'period' => $period ) );
 			if ( 'CYCLE_NOT_OPEN' === $gate['code'] && ! empty( $gate['retry_at'] ) ) {
@@ -354,7 +363,19 @@ class P2Flux_WC_Charger {
 		// A real answer about this order: the wait for the previous period, if there was one, is over.
 		P2Flux_WC_Collection::reset( $subscription, 'settling' );
 
-		$decision = P2Flux_WC_Renewal::decide( $result, P2Flux_WC_Collection::get( $subscription )['attempts'] );
+		$wait_until = 0;
+		if ( P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $authorization ) ) {
+			// Network-fee waits stop a day after the first one, or when this billing period ends (review M4).
+			$since      = (int) $order->get_meta( '_p2flux_fee_wait_since' );
+			$length     = isset( $authorization['period'] ) ? (int) $authorization['period'] : 0;
+			$ends       = $length > 0 ? (int) ( $authorization['start'] ?? 0 ) + ( (int) $period + 1 ) * $length : PHP_INT_MAX;
+			$wait_until = min( ( $since > 0 ? $since : time() ) + DAY_IN_SECONDS, $ends );
+		}
+		$decision = P2Flux_WC_Renewal::decide( $result, P2Flux_WC_Collection::get( $subscription )['attempts'], $wait_until );
+		if ( 'fee_wait' === $decision['counter'] && ! $order->get_meta( '_p2flux_fee_wait_since' ) ) {
+			$order->update_meta_data( '_p2flux_fee_wait_since', time() );
+			$order->save();
+		}
 		$hash     = isset( $result->txHash ) ? (string) $result->txHash : '';
 		$proven   = 'paid' === $decision['outcome'] && '' !== $hash;
 
@@ -581,7 +602,9 @@ class P2Flux_WC_Charger {
 						__( 'P2Flux collected this billing period in USDT on Tron. Transaction: %s', 'p2flux-for-woocommerce' ),
 						P2Flux_WC_Networks::tx_url( P2Flux_WC_Networks::TRON, $environment, $hash )
 					)
-					: __( 'P2Flux: this billing period was paid in USDT on Tron (the customer paid it when subscribing; the subscription on chain shows it collected). The transaction is added here when P2Flux reports it.', 'p2flux-for-woocommerce' )
+					: ( 0 === (int) $period
+						? __( 'P2Flux: this billing period was paid in USDT on Tron (the customer paid it when subscribing; the subscription on chain shows it collected). The transaction is added here when P2Flux reports it.', 'p2flux-for-woocommerce' )
+						: __( 'P2Flux: this billing period was collected in USDT on Tron (the subscription on chain shows it collected). The transaction is added here when P2Flux reports it.', 'p2flux-for-woocommerce' ) )
 			);
 		} else {
 			$explorer = P2Flux_WC_Client::explorer_url( $environment );

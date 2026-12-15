@@ -72,6 +72,7 @@ php "$root/tests/integration.php" >/dev/null || note "the invariant suite does n
 php "$root/tests/native.php" >/dev/null || note "the native subscription suite does not pass"
 php "$root/tests/payments.php" >/dev/null || note "the one-time payment suite does not pass"
 php "$root/tests/tron.php" >/dev/null || note "the USDT on Tron suite does not pass"
+php "$root/tests/tron-ui.php" >/dev/null || note "the USDT on Tron checkout/settings suite does not pass"
 
 # The three places a version is written must agree, and the readme must describe that version.
 v_header="$(grep -m1 '^ \* Version:' "$root/p2flux-for-woocommerce.php" | awk '{print $3}')"

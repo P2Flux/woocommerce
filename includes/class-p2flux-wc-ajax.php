@@ -36,6 +36,8 @@ class P2Flux_WC_Ajax {
 		}
 
 		add_action( 'wp_ajax_p2flux_refund_prepare', array( __CLASS__, 'refund_prepare' ) );
+		add_action( 'wp_ajax_p2flux_refund_wallet', array( __CLASS__, 'refund_wallet' ) );
+		add_action( 'wp_ajax_p2flux_setup_check', array( __CLASS__, 'setup_check' ) );
 		add_action( 'wp_ajax_p2flux_refund_verify', array( __CLASS__, 'refund_verify' ) );
 		add_action( 'wp_ajax_p2flux_recover_charge', array( __CLASS__, 'recover_charge' ) );
 	}
@@ -145,8 +147,10 @@ class P2Flux_WC_Ajax {
 				continue;
 			}
 
-			if ( ! empty( $found['found'] ) && empty( $found['valid'] ) ) {
-				P2Flux_WC_Payments::other_network( $order, $intent['intent'], $found );
+			// Paid, but not in a way the store can settle by itself: a person decides, the page stops waiting.
+			if ( ( ! empty( $found['found'] ) && empty( $found['valid'] ) && P2Flux_WC_Payments::other_network( $order, $intent['intent'], $found ) )
+				|| P2Flux_WC_Payments::tron_unsettled( $order, $found ) ) {
+				wp_send_json_success( array( 'status' => 'review' ) );
 			}
 			if ( ! empty( $found['found'] ) && ! empty( $found['valid'] ) ) {
 				P2Flux_WC_Payments::settle( $order, $intent['intent'], $found );
@@ -295,13 +299,48 @@ class P2Flux_WC_Ajax {
 	 */
 	public static function refund_prepare() {
 		$order = self::admin_order();
+		// A Tron refund: the merchant's wallet signature from TronLink (wallet_request()'s message). Used once, never kept.
+		$proof = array();
+		foreach ( array( 'wallet', 'signature', 'issued_at' ) as $field ) {
+			if ( isset( $_POST[ $field ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- the nonce was checked in admin_order() before this runs.
+				$proof[ $field ] = sanitize_text_field( wp_unslash( $_POST[ $field ] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- as above.
+			}
+		}
 
-		$prepared = P2Flux_WC_Refunds::prepare( $order );
+		$prepared = P2Flux_WC_Refunds::prepare( $order, $proof );
 		if ( is_wp_error( $prepared ) ) {
 			wp_send_json_error( array( 'message' => $prepared->get_error_message() ), 400 );
 		}
 
 		wp_send_json_success( $prepared );
+	}
+
+	/**
+	 * Admin: a Tron subscription signup P2Flux never reported. Settles the first period when the authorization
+	 * has arrived since; otherwise says so. Nothing is charged: Tron's period 0 is paid when signing.
+	 *
+	 * @return void
+	 */
+	public static function setup_check() {
+		$order = self::admin_order();
+
+		wp_send_json_success( array( 'message' => P2Flux_WC_Jobs::check_tron_signup( $order ) ) );
+	}
+
+	/**
+	 * Admin: what the store's Tron wallet signs (in TronLink, in the merchant's browser) to refund a USDT payment.
+	 *
+	 * @return void
+	 */
+	public static function refund_wallet() {
+		$order = self::admin_order();
+
+		$request = P2Flux_WC_Refunds::wallet_request( $order );
+		if ( is_wp_error( $request ) ) {
+			wp_send_json_error( array( 'message' => $request->get_error_message() ), 400 );
+		}
+
+		wp_send_json_success( $request );
 	}
 
 	/**

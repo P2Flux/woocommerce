@@ -78,17 +78,45 @@ class P2Flux_WC_Client {
 	 * `p2flux_wc_api_url` to a host of its own names the Tron API here as well, or Tron calls fail
 	 * with TRON_NOT_CONFIGURED - nothing is ever sent to a guessed host.
 	 *
+	 * Tron calls carry subscription capabilities (bearer tokens that can trigger charges), so the filtered
+	 * value is used only on this allow-list, else '' (Tron calls then fail, nothing is sent):
+	 * - https:// (http:// only for localhost, 127.0.0.1 and [::1], for development), and
+	 * - the host of api.p2flux.com, api-test.p2flux.com, or the Base API host this store uses
+	 *   (`p2flux_wc_api_url` for the same environment).
+	 *
 	 * @param string $environment TEST | LIVE.
 	 * @return string
 	 */
 	public static function tron_api_url( $environment ) {
 		/**
-		 * Filter the Tron API base. '' (default) = the SDK's own default for P2Flux's hosts.
+		 * Filter the Tron API base. '' (default) = the SDK's own default for P2Flux's hosts. Only an
+		 * allowed host is used (see above).
 		 *
 		 * @param string $url         Tron API base, or ''.
 		 * @param string $environment TEST | LIVE.
 		 */
-		return trim( (string) apply_filters( 'p2flux_wc_tron_api_url', '', $environment ) );
+		$url = trim( (string) apply_filters( 'p2flux_wc_tron_api_url', '', $environment ) );
+
+		return '' === $url || self::allowed_tron_url( $url, $environment ) ? $url : '';
+	}
+
+	/**
+	 * Is a filtered Tron API base on the allow-list? See tron_api_url().
+	 *
+	 * @param string $url         Filtered Tron API base.
+	 * @param string $environment TEST | LIVE.
+	 * @return bool
+	 */
+	private static function allowed_tron_url( $url, $environment ) {
+		$scheme = strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) );
+		$host   = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+		$local  = in_array( $host, array( 'localhost', '127.0.0.1', '[::1]' ), true );
+		if ( 'https' !== $scheme && ! ( 'http' === $scheme && $local ) ) {
+			return false;
+		}
+		$base = strtolower( (string) wp_parse_url( (string) self::api_url( $environment ), PHP_URL_HOST ) );
+
+		return in_array( $host, array( 'api.p2flux.com', 'api-test.p2flux.com', $base ), true );
 	}
 
 	/**
@@ -124,9 +152,10 @@ class P2Flux_WC_Client {
 	 *
 	 * @param string $environment TEST | LIVE.
 	 * @param int    $timeout     Seconds one call may take. Only the capabilities lookup shortens it.
+	 * @param array  $extra       More SDK options for this one client (a Tron refund's merchantToken). Never stored.
 	 * @return P2FluxClient
 	 */
-	public static function for_environment( $environment, $timeout = self::TIMEOUT ) {
+	public static function for_environment( $environment, $timeout = self::TIMEOUT, array $extra = array() ) {
 		$environment = self::LIVE === $environment ? self::LIVE : self::TEST;
 
 		$options = array(
@@ -139,19 +168,20 @@ class P2Flux_WC_Client {
 			$options['tronApiUrl'] = $tron;
 		}
 
-		return new P2FluxClient( $options );
+		return new P2FluxClient( $extra + $options );
 	}
 
 	/**
 	 * A client for whatever environment an order was created in.
 	 *
 	 * @param WC_Order|WC_Subscription $object Order or subscription.
+	 * @param array                    $extra  More SDK options for this one client.
 	 * @return P2FluxClient
 	 */
-	public static function for_object( $object ) {
+	public static function for_object( $object, array $extra = array() ) {
 		$stored = $object ? (string) $object->get_meta( '_p2flux_env' ) : '';
 
-		return self::for_environment( '' !== $stored ? $stored : self::current_environment() );
+		return self::for_environment( '' !== $stored ? $stored : self::current_environment(), self::TIMEOUT, $extra );
 	}
 
 	/**

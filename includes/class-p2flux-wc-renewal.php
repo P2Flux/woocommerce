@@ -38,18 +38,26 @@ class P2Flux_WC_Renewal {
 	const DUNNING_DELAY    = DAY_IN_SECONDS;
 	const RECONCILE_DELAY  = 300;
 
-	/** Tron: renewals held back by the network fee (or a paused relayer) are tried hourly for a day, then a person decides. */
+	/**
+	 * Tron: renewals held back by the network fee (or a paused relayer) are tried hourly - for at most a day, and
+	 * never past the end of the billing period being collected - then a person decides.
+	 */
 	const MAX_FEE_WAIT   = 24;
 	const FEE_WAIT_DELAY = HOUR_IN_SECONDS;
 
-	/** Tron answers that mean "not now, and nothing the customer can fix": the network fee, a paused relayer. */
-	const TRON_WAIT_CODES = array( 'NETWORK_FEE_HIGH', 'NETWORK_FEE_ABOVE_SIGNED_MAX', 'TOKEN_FEE_ENABLED', 'RELAYER_NOT_READY', 'RATE_LIMITED' );
+	/**
+	 * Tron answers that mean "not now, and nothing the customer can fix": the network fee, a paused relayer.
+	 * RATE_LIMITED is not one: CHARGE_FAILED_* is the customer's wallet (dunning), anything else is transient.
+	 */
+	const TRON_WAIT_CODES = array( 'NETWORK_FEE_HIGH', 'NETWORK_FEE_ABOVE_SIGNED_MAX', 'TOKEN_FEE_ENABLED', 'RELAYER_NOT_READY' );
 
 	/**
 	 * Decide what one charge result means.
 	 *
-	 * @param object $result   ChargeResult from the SDK.
-	 * @param array  $attempts Counters so far: confirming, transient, dunning, reconcile.
+	 * @param object $result     ChargeResult from the SDK.
+	 * @param array  $attempts   Counters so far: confirming, transient, dunning, reconcile.
+	 * @param int    $wait_until Tron: when waiting on the network fee must stop (unix time: a day after the first
+	 *                           wait, or the end of the period being collected, whichever is first). 0 = a day.
 	 * @return array<string,mixed> {
 	 *     @type string      $outcome      paid|reconcile|pending|failed|cancel|conflict.
 	 *     @type string|null $order_status Woo status to set, or null to leave it alone.
@@ -61,7 +69,7 @@ class P2Flux_WC_Renewal {
 	 *     @type string      $counter      Which attempt counter this outcome belongs to.
 	 * }
 	 */
-	public static function decide( $result, array $attempts = array() ) {
+	public static function decide( $result, array $attempts = array(), $wait_until = 0 ) {
 		$status = isset( $result->status ) ? (string) $result->status : 'INTERNAL_ERROR';
 		$action = isset( $result->action ) ? (string) $result->action : 'RETRY_LATER';
 		$hash   = isset( $result->txHash ) ? (string) $result->txHash : '';
@@ -79,13 +87,36 @@ class P2Flux_WC_Renewal {
 		 * maximum, so NETWORK_FEE_ABOVE_SIGNED_MAX waits too. Hourly for a day, without a customer email;
 		 * then the order fails and a person decides (the customer can still pay it by hand).
 		 */
+		$reason = isset( $result->raw['reason'] ) && is_string( $result->raw['reason'] ) ? $result->raw['reason'] : '';
+		if ( $tron && 'RATE_LIMITED' === $status && 0 === strpos( $reason, 'CHARGE_FAILED_' ) ) {
+			/*
+			 * The last charge of this customer's wallet failed on chain (CHARGE_FAILED_ON_CHAIN, CHARGE_FAILED_TWICE): the
+			 * USDT or its approval was gone. The customer's to fix, so they hear about it, as a short wallet on Base does.
+			 */
+			$tries = $count( 'dunning' );
+
+			return self::outcome(
+				array(
+					'outcome'      => 'failed',
+					'order_status' => 'failed',
+					'collection'   => P2Flux_WC_Collection::DUNNING,
+					'schedule'     => $tries < self::MAX_DUNNING ? 'recharge' : null,
+					'delay'        => self::DUNNING_DELAY,
+					'counter'      => 'dunning',
+					'note'         => sprintf( 'The last USDT charge of the customer\'s wallet failed on Tron (%s): the wallet did not hold enough USDT, or its approval no longer covered the renewal. Retrying daily while the customer fixes it.', $reason ),
+					'notify'       => true,
+				)
+			);
+		}
+
 		if ( $tron && in_array( $status, self::TRON_WAIT_CODES, true ) ) {
-			if ( $count( 'fee_wait' ) >= self::MAX_FEE_WAIT ) {
+			$left = $wait_until > 0 ? $wait_until - time() : DAY_IN_SECONDS;
+			if ( $count( 'fee_wait' ) >= self::MAX_FEE_WAIT || $left < 60 ) {
 				return self::outcome(
 					array(
 						'outcome'      => 'failed',
 						'order_status' => 'failed',
-						'note'         => sprintf( 'P2Flux could not collect this USDT renewal on Tron for a day (%s): the network fee stayed above what the subscription allows, or P2Flux paused renewals. Nothing was charged. Retry it from the order, or ask the customer to pay it by hand.', $status ),
+						'note'         => sprintf( 'P2Flux could not collect this USDT renewal on Tron before its billing period ended, or within a day (%s): the network fee stayed above what the subscription allows, or P2Flux paused renewals. Nothing was charged. Retry it from the order, or ask the customer to pay it by hand.', $status ),
 						'admin'        => true,
 					)
 				);
@@ -96,7 +127,8 @@ class P2Flux_WC_Renewal {
 				array(
 					'outcome'  => 'pending',
 					'schedule' => 'recharge',
-					'delay'    => min( DAY_IN_SECONDS, max( 60, $after ) ),
+					// Never past the end of the wait: a retry in the next period would collect the next period.
+					'delay'    => min( $left, DAY_IN_SECONDS, max( 60, $after ) ),
 					'counter'  => 'fee_wait',
 					'note'     => in_array( $status, array( 'NETWORK_FEE_HIGH', 'NETWORK_FEE_ABOVE_SIGNED_MAX' ), true )
 						? 'The Tron network fee for this renewal is above the most the subscription allows right now. Nothing was charged; P2Flux tries again when it falls.'

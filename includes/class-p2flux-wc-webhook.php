@@ -262,12 +262,18 @@ class P2Flux_WC_Webhook {
 	 */
 	public static function apply( $subscription, $order, $capability, $salt = null ) {
 		$pending = P2Flux_WC_Auth_History::pending( $subscription );
+		// Tron: an expired setup is still this order's when its signature arrives late (see P2Flux_WC_Activation).
+		$replaced = self::replaced_tron_setup( $subscription, $pending ? $pending : P2Flux_WC_Auth_History::pending( $subscription, true ), $capability, $salt );
+		if ( null !== $replaced ) {
+			self::orphan( $order, $replaced );
+			return 200;
+		}
 		if ( $pending && null !== $salt && '' !== (string) ( $pending['salt'] ?? '' ) && ! hash_equals( (string) $pending['salt'], $salt ) ) {
 			// Signed by P2Flux, but for another setup (an older one of this order, or somebody else's): nothing
 			// to store, and no reason to ask the API about it.
 			return 200;
 		}
-		if ( $pending ) {
+		if ( $pending || 0 === strpos( (string) $capability, 'p2ts' ) ) {
 			// The same door the pay page's hand-off comes through: terms and salt of THIS order's setup, or nothing.
 			$stored = P2Flux_WC_Activation::store( $subscription, $order, $capability );
 			if ( is_wp_error( $stored ) ) {
@@ -296,6 +302,58 @@ class P2Flux_WC_Webhook {
 	}
 
 	/**
+	 * A Tron subscription signed from a setup of this order that a newer one replaced (the customer signed an old
+	 * window): signed by P2Flux for this order's address, but neither the pending setup nor any authorization of
+	 * this subscription. On Tron that signature paid the first period, so it is never dropped silently (review L6).
+	 *
+	 * @param object     $subscription Subscription.
+	 * @param array|null $pending      Pending setup.
+	 * @param string     $capability   Capability the event carries.
+	 * @param string     $salt         Setup salt the event carries, if any (Tron's event names none: the capability's
+	 *                                 readable terms do).
+	 * @return string|null The replaced setup's salt, or null.
+	 */
+	private static function replaced_tron_setup( $subscription, $pending, $capability, $salt ) {
+		if ( 0 !== strpos( (string) $capability, 'p2ts' ) ) {
+			return null;
+		}
+		if ( null === $salt || '' === (string) $salt ) {
+			$parts   = explode( '.', (string) $capability );
+			$json    = isset( $parts[2] ) ? base64_decode( strtr( $parts[2], '-_', '+/' ), true ) : false;
+			$payload = is_string( $json ) ? json_decode( $json, true ) : null;
+			$salt    = is_array( $payload ) && is_string( $payload['salt'] ?? null ) ? $payload['salt'] : '';
+		}
+		$salt = strtolower( (string) $salt );
+		if ( '' === $salt || ( $pending && strtolower( (string) ( $pending['salt'] ?? '' ) ) === $salt ) ) {
+			return null;
+		}
+		foreach ( P2Flux_WC_Auth_History::all( $subscription ) as $record ) {
+			if ( is_array( $record ) && strtolower( (string) ( $record['salt'] ?? '' ) ) === $salt ) {
+				return null;
+			}
+		}
+
+		return $salt;
+	}
+
+	/**
+	 * Say once on the order that a replaced Tron setup was signed (and paid), and hand it to a person.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param string   $salt  The setup's salt.
+	 * @return void
+	 */
+	private static function orphan( $order, $salt ) {
+		P2Flux_WC_Logger::error( 'a replaced Tron subscription setup was signed', array( 'order' => $order->get_id() ) );
+		if ( strtolower( (string) $order->get_meta( '_p2flux_orphan_setup' ) ) === strtolower( (string) $salt ) ) {
+			return;
+		}
+		$order->update_meta_data( '_p2flux_orphan_setup', strtolower( (string) $salt ) );
+		$order->delete_meta_data( '_p2flux_needs_attention' );
+		P2Flux_WC_Jobs::needs_attention( $order, __( 'P2Flux: the customer signed a USDT subscription from an older checkout window of this order, which a newer one had replaced. It was not stored, but on Tron signing paid the first period. Check the customer’s payments in P2Flux or on tronscan.org and refund the extra one from your Tron wallet; the customer can stop that subscription from their wallet.', 'p2flux-for-woocommerce' ) );
+	}
+
+	/**
 	 * A Tron `subscription.charged` event: keep the transaction, and settle an order waiting on it.
 	 *
 	 * The event is signed by P2Flux, but it is still only a pointer: nothing is paid from it. The charger
@@ -313,7 +371,7 @@ class P2Flux_WC_Webhook {
 		$record  = '' !== $auth_id ? P2Flux_WC_Auth_History::get( $subscription, $auth_id ) : null;
 		if ( ! $record ) {
 			// `subscription.created` comes first; until it is stored, ask P2Flux to send this again.
-			return P2Flux_WC_Auth_History::pending( $subscription ) ? 503 : 200;
+			return P2Flux_WC_Auth_History::pending( $subscription, true ) ? 503 : 200;
 		}
 		if ( $period < 0 || '' === $tx ) {
 			return 200;

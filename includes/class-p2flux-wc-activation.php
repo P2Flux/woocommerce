@@ -43,6 +43,13 @@ class P2Flux_WC_Activation {
 
 				$active  = P2Flux_WC_Auth_History::active( $fresh );
 				$pending = P2Flux_WC_Auth_History::pending( $fresh );
+				if ( ! $pending && 0 === strpos( (string) $capability, 'p2ts' ) ) {
+					/* A Tron setup signed before it expired, reported after (webhook retries): the API takes a signature
+					 * only while the setup is open, and the salt below still binds it to this setup. Paid at signing,
+					 * so it is never dropped for being late (review H2/M1). Only a Tron setup record qualifies. */
+					$late    = P2Flux_WC_Auth_History::pending( $fresh, true );
+					$pending = $late && P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $late ) ? $late : null;
+				}
 
 				/*
 				 * An active authorization is only ever replaced by a setup that says, by id, which one

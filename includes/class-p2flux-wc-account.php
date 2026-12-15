@@ -120,10 +120,12 @@ class P2Flux_WC_Account {
 			$units = P2Flux_WC_Money::to_units( $subscription->get_total(), '' !== (string) $subscription->get_meta( '_p2flux_rate' ) ? (string) $subscription->get_meta( '_p2flux_rate' ) : '1' );
 			echo '<p class="p2flux-note">' . esc_html(
 				sprintf(
-					/* translators: 1: amount, 2: coin (USDC or USDT). */
-					__( 'The terms of this subscription have changed, and your wallet has only authorized the old ones. To continue, authorize the new amount of %1$s %2$s per period. Nothing is collected until you do.', 'p2flux-for-woocommerce' ),
-					null !== $units ? P2Flux_WC_Money::display( $units ) : $subscription->get_total(),
-					$coin
+					'USDT' === $coin
+						/* translators: %s: amount. */
+						? __( 'The terms of this subscription have changed, and your wallet has only authorized the old ones. To continue, authorize the new amount of %s USDT per period. Nothing is collected until you do.', 'p2flux-for-woocommerce' )
+						/* translators: %s: amount. */
+						: __( 'The terms of this subscription have changed, and your wallet has only authorized the old ones. To continue, authorize the new amount of %s USDC per period. Nothing is collected until you do.', 'p2flux-for-woocommerce' ),
+					null !== $units ? P2Flux_WC_Money::display( $units ) : $subscription->get_total()
 				)
 			) . '</p>';
 			echo '<div class="p2flux-actions"><button type="button" class="button p2flux-btn" id="p2flux-reauth">' . esc_html__( 'Re-authorize', 'p2flux-for-woocommerce' ) . '</button></div>';

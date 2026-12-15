@@ -347,7 +347,27 @@ class P2Flux_WC_Jobs {
 		}
 
 		$auth_id = (string) $record['id'];
-		if ( isset( $status['last_charged_period'] ) && (int) $status['last_charged_period'] >= (int) $period ) {
+		$last    = isset( $status['last_charged_period'] ) && is_numeric( $status['last_charged_period'] ) ? (int) $status['last_charged_period'] : null;
+		/*
+		 * The chain keeps only the last period collected, not each one, and renewals never catch up: period N can be
+		 * uncollected while N+1 was collected. So a period counts as paid only when it IS the last one collected (or
+		 * period 0, which is paid at signing). A later period collected proves nothing about this one: a person decides.
+		 */
+		if ( null !== $last && $last > (int) $period && (int) $period > 0 ) {
+			$order->delete_meta_data( '_p2flux_reconciling' );
+			$order->save();
+			self::needs_attention(
+				$order,
+				sprintf(
+					/* translators: 1: this billing period, 2: the last period collected. */
+					__( 'P2Flux: Tron shows a later billing period (%2$d) collected, but cannot prove that this one (%1$d) was. The order was NOT marked paid. Check the subscription’s transactions on tronscan.org before treating it as paid.', 'p2flux-for-woocommerce' ),
+					(int) $period,
+					$last
+				)
+			);
+			return;
+		}
+		if ( null !== $last && ( $last === (int) $period || ( 0 === (int) $period && $last >= 0 ) ) ) {
 			$row = P2Flux_WC_Periods::get( $auth_id, $period );
 			$tx  = $row && ! empty( $row['tx_hash'] ) ? (string) $row['tx_hash'] : ( 0 === (int) $period && ! empty( $record['first_tx'] ) ? '0x' . $record['first_tx'] : '' );
 			P2Flux_WC_Periods::set_state( $auth_id, $period, P2Flux_WC_Periods::SETTLED, '' !== $tx ? array( 'tx_hash' => $tx ) : array() );
@@ -371,6 +391,67 @@ class P2Flux_WC_Jobs {
 		} else {
 			self::needs_attention( $order, __( 'P2Flux: Tron does not show this billing period as paid. Please check the subscription before treating this order as paid.', 'p2flux-for-woocommerce' ) );
 		}
+	}
+
+	/**
+	 * A Tron subscription signup whose setup expired and that P2Flux never confirmed: the customer may have paid
+	 * the first period (it is paid when signing) and the store was never told. Said on the order once and handed
+	 * to a person (the admin notice lists it); never cancelled automatically. True when the order is such a signup.
+	 *
+	 * @param WC_Order $order Unpaid order.
+	 * @return bool
+	 */
+	public static function flag_tron_signup( $order ) {
+		if ( $order->is_paid() || P2Flux_WC_Networks::TRON !== (string) $order->get_meta( P2Flux_WC_Networks::PAID_META ) ) {
+			return false;
+		}
+		$expires = (int) $order->get_meta( '_p2flux_expires_at' );
+		if ( ! $expires || time() < $expires ) {
+			return false;
+		}
+		$subscription = P2Flux_WC_Subscriptions::for_order( $order );
+		if ( ! $subscription || P2Flux_WC_Auth_History::active( $subscription ) ) {
+			return false;
+		}
+		if ( ! $order->get_meta( '_p2flux_setup_unconfirmed' ) ) {
+			$order->update_meta_data( '_p2flux_setup_unconfirmed', time() );
+			$order->save();
+			self::needs_attention( $order, __( 'P2Flux: this USDT subscription signup expired and P2Flux never reported it. A customer who signed it paid the first period at once, so this order was NOT cancelled. If the customer says they paid, use “Check again” in the P2Flux box, or find the payment in P2Flux; otherwise cancel the order.', 'p2flux-for-woocommerce' ) );
+		}
+
+		return true;
+	}
+
+	/**
+	 * "Check again" on a Tron signup P2Flux never reported. The answer, for the admin.
+	 *
+	 * The store learns of a Tron subscription only from P2Flux's webhook. If it has arrived since, the first
+	 * period is settled now (from the chain's status, never charged). If not, there is nothing more the store
+	 * can read: P2Flux has no store-side lookup of a signed setup yet.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return string
+	 */
+	public static function check_tron_signup( $order ) {
+		$subscription = P2Flux_WC_Subscriptions::for_order( $order );
+		if ( $order->is_paid() ) {
+			return __( 'This order is paid.', 'p2flux-for-woocommerce' );
+		}
+		if ( $subscription && P2Flux_WC_Auth_History::active( $subscription ) ) {
+			$outcome = P2Flux_WC_Charger::collect( P2Flux_WC_Subscriptions::ref( $subscription ), $order->get_id() );
+			$fresh   = wc_get_order( $order->get_id() );
+			if ( $fresh && $fresh->is_paid() ) {
+				return __( 'P2Flux has reported the subscription and its first payment: the order is paid.', 'p2flux-for-woocommerce' );
+			}
+
+			return sprintf(
+				/* translators: %s: status code. */
+				__( 'P2Flux has reported the subscription, but its first payment is not settled yet (%s). Check again in a few minutes.', 'p2flux-for-woocommerce' ),
+				(string) $outcome['code']
+			);
+		}
+
+		return __( 'P2Flux has still not reported this signup. If the customer says they paid, ask for the transaction and look it up on tronscan.org; refund it from your Tron wallet or set the order up by hand. Otherwise cancel the order.', 'p2flux-for-woocommerce' );
 	}
 
 	/**
@@ -411,6 +492,9 @@ class P2Flux_WC_Jobs {
 			if ( ! empty( $found['found'] ) && empty( $found['valid'] ) ) {
 				P2Flux_WC_Payments::other_network( $order, $intent['intent'], $found );
 			}
+			if ( ! $paid ) {
+				P2Flux_WC_Payments::tron_unsettled( $order, $found );
+			}
 			if ( empty( $found['found'] ) || empty( $found['valid'] ) ) {
 				continue;
 			}
@@ -449,6 +533,10 @@ class P2Flux_WC_Jobs {
 
 			if ( $order->get_meta( '_p2flux_reconciling' ) ) {
 				self::schedule( 'reconcile', $order_id, 0 );
+				continue;
+			}
+			// A Tron signup P2Flux never confirmed: told to a person even where WooCommerce never cancels unpaid orders.
+			if ( self::flag_tron_signup( $order ) ) {
 				continue;
 			}
 			$retry = self::lost_retry( $order );
@@ -616,7 +704,7 @@ class P2Flux_WC_Jobs {
 	 * @param string   $note  What to say.
 	 * @return void
 	 */
-	private static function needs_attention( $order, $note ) {
+	public static function needs_attention( $order, $note ) {
 		if ( $order->get_meta( '_p2flux_needs_attention' ) ) {
 			return;
 		}

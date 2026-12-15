@@ -474,7 +474,8 @@ class P2Flux_WC_Native_Product {
 		return 'yes' === $gateway->get_option( 'enabled' )
 			&& P2Flux_WC_Money::supported_platform()
 			&& function_exists( 'sodium_crypto_secretbox' )
-			&& P2Flux_WC_Gateway::valid_recipient( $gateway->get_option( 'recipient' ) );
+			// A payout wallet on either network (a Tron-only store sells native subscriptions in USDT).
+			&& ! empty( P2Flux_WC_Networks::enabled( is_array( $gateway->settings ) ? $gateway->settings : null ) );
 	}
 
 	/**

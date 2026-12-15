@@ -97,7 +97,7 @@ class P2Flux_WC_Admin {
 			echo '<dt>' . esc_html__( 'Fees', 'p2flux-for-woocommerce' ) . '</dt><dd>' . esc_html( sprintf( __( '%1$s (contracts v%2$d)', 'p2flux-for-woocommerce' ), $fees, $version ) ) . '</dd>';
 		}
 		if ( P2Flux_WC_Refunds::REFUNDED === $refund['status'] ) {
-			echo '<dt>' . esc_html__( 'Refund', 'p2flux-for-woocommerce' ) . '</dt><dd><span class="p2flux-box__pill p2flux-box__pill--refunded">' . esc_html( sprintf( /* translators: %s: coin (USDC or USDT). */ __( 'Refunded in %s', 'p2flux-for-woocommerce' ), $coin ) ) . '</span></dd>';
+			echo '<dt>' . esc_html__( 'Refund', 'p2flux-for-woocommerce' ) . '</dt><dd><span class="p2flux-box__pill p2flux-box__pill--refunded">' . esc_html( 'USDT' === $coin ? __( 'Refunded in USDT', 'p2flux-for-woocommerce' ) : __( 'Refunded in USDC', 'p2flux-for-woocommerce' ) ) . '</span></dd>';
 		}
 
 		echo '</dl>';
@@ -121,6 +121,29 @@ class P2Flux_WC_Admin {
 				esc_html__( 'Recover transaction', 'p2flux-for-woocommerce' )
 			);
 			echo '</div>';
+		}
+
+		if ( $order->get_meta( '_p2flux_setup_unconfirmed' ) && ! $order->is_paid() ) {
+			echo '<div class="p2flux-box__section">';
+			echo '<p class="p2flux-box__warning">' . esc_html__( 'P2Flux never reported this USDT subscription signup. The customer may have paid its first period when signing.', 'p2flux-for-woocommerce' ) . '</p>';
+			printf(
+				'<p class="p2flux-box__actions"><button type="button" class="button" id="p2flux-setup-check" data-order="%d">%s</button></p>',
+				(int) $order->get_id(),
+				esc_html__( 'Check again', 'p2flux-for-woocommerce' )
+			);
+			echo '<p class="p2flux-box__status" id="p2flux-setup-status" role="status" aria-live="polite"></p>';
+			echo '</div>';
+		}
+
+		// USDT on Tron that P2Flux reported but the store cannot settle by itself (see the order notes).
+		if ( $order->get_meta( '_p2flux_orphan_setup' ) ) {
+			echo '<p class="p2flux-box__warning">' . esc_html__( 'The customer signed (and paid) a replaced USDT subscription setup of this order. Review the order notes.', 'p2flux-for-woocommerce' ) . '</p>';
+		}
+		if ( $order->get_meta( '_p2flux_other_network_unseen' ) && ! $order->is_paid() ) {
+			echo '<p class="p2flux-box__warning">' . esc_html__( 'P2Flux reports this order paid on the other network, which the store cannot see. Review the order notes before completing it.', 'p2flux-for-woocommerce' ) . '</p>';
+		}
+		if ( $order->get_meta( '_p2flux_tron_unsettled' ) && ! $order->is_paid() ) {
+			echo '<p class="p2flux-box__warning">' . esc_html__( 'A USDT payment arrived that P2Flux does not count yet (late, short or unmatched). Accept or refund it in P2Flux; see the order notes.', 'p2flux-for-woocommerce' ) . '</p>';
 		}
 
 		if ( $order->get_meta( '_p2flux_unexpected_payment' ) ) {
@@ -175,12 +198,33 @@ class P2Flux_WC_Admin {
 			return;
 		}
 
+		if ( P2Flux_WC_Networks::TRON !== P2Flux_WC_Networks::of_order( $order ) ) {
+			printf(
+				'<p class="p2flux-box__actions"><button type="button" class="button button-primary" id="p2flux-refund" data-order="%d">%s</button></p>',
+				(int) $order->get_id(),
+				esc_html__( 'Refund in USDC', 'p2flux-for-woocommerce' )
+			);
+			echo '<p class="p2flux-box__status" id="p2flux-refund-status" role="status" aria-live="polite"></p>';
+			echo '</div>';
+			return;
+		}
+
+		// USDT on Tron: TronLink signs that the wallet is the store's (moves nothing), then the hosted page sends it.
 		printf(
-			'<p class="p2flux-box__actions"><button type="button" class="button button-primary" id="p2flux-refund" data-order="%d">%s</button></p>',
+			'<p class="p2flux-box__actions"><button type="button" class="button button-primary" id="p2flux-refund" data-order="%d" data-network="tron">%s</button></p>',
 			(int) $order->get_id(),
-			esc_html( sprintf( /* translators: %s: coin (USDC or USDT). */ __( 'Refund in %s', 'p2flux-for-woocommerce' ), P2Flux_WC_Networks::coin( P2Flux_WC_Networks::of_order( $order ) ) ) )
+			esc_html__( 'Refund in USDT', 'p2flux-for-woocommerce' )
 		);
 		echo '<p class="p2flux-box__status" id="p2flux-refund-status" role="status" aria-live="polite"></p>';
+		// Already refunded from the wallet by hand: P2Flux checks the transfer on chain before anything is recorded.
+		printf(
+			'<p class="p2flux-box__note">%s</p><p class="p2flux-box__actions"><input type="text" id="p2flux-refund-tx" class="widefat" autocomplete="off" spellcheck="false" aria-label="%s" placeholder="%s" /> <button type="button" class="button" id="p2flux-refund-paste" data-order="%d">%s</button></p>',
+			esc_html__( 'Sent the refund from your Tron wallet already? Paste its transaction id to check and record it.', 'p2flux-for-woocommerce' ),
+			esc_attr__( 'Refund transaction id', 'p2flux-for-woocommerce' ),
+			esc_attr__( 'Tron transaction id', 'p2flux-for-woocommerce' ),
+			(int) $order->get_id(),
+			esc_html__( 'Verify refund', 'p2flux-for-woocommerce' )
+		);
 		echo '</div>';
 	}
 
@@ -213,6 +257,11 @@ class P2Flux_WC_Admin {
 						'confirming' => __( 'The refund is confirming on chain…', 'p2flux-for-woocommerce' ),
 						'refunded'   => __( 'Refunded and recorded.', 'p2flux-for-woocommerce' ),
 						'recovering' => __( 'Looking for the settlement…', 'p2flux-for-woocommerce' ),
+						'tronlink'   => __( 'TronLink was not found in this browser. Open this order in a browser with TronLink and the store’s Tron wallet, or send the refund from your wallet and paste its transaction id below.', 'p2flux-for-woocommerce' ),
+						'wrongWallet' => __( 'TronLink is on another wallet. Switch it to the wallet this order was paid to and try again.', 'p2flux-for-woocommerce' ),
+						'signing'    => __( 'Sign in TronLink that this is your wallet (this moves nothing)…', 'p2flux-for-woocommerce' ),
+						'notSigned'  => __( 'The signature was not given. Nothing was sent.', 'p2flux-for-woocommerce' ),
+						'checking'   => __( 'Checking…', 'p2flux-for-woocommerce' ),
 					),
 				)
 			) . ';',

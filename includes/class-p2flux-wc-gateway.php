@@ -232,10 +232,8 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 	 * @return void
 	 */
 	public function payment_fields() {
-		$description = $this->get_description();
-		if ( $description ) {
-			echo wp_kses_post( wpautop( wptexturize( $description ) ) );
-		}
+		// The description exactly as WooCommerce prints it (and 1.4.0 did); the picker only below it.
+		parent::payment_fields();
 		if ( ! $this->has_fields ) {
 			return;
 		}
@@ -602,6 +600,8 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		if ( $tron ) {
 			$subscription->update_meta_data( P2Flux_WC_Networks::PAID_META, P2Flux_WC_Networks::TRON );
 			$order->update_meta_data( P2Flux_WC_Networks::PAID_META, P2Flux_WC_Networks::TRON );
+			// The customer pays period 0 when signing, so the order stays open while the setup can be signed (cancel_unpaid).
+			$order->update_meta_data( '_p2flux_expires_at', (int) $record['expires'] );
 		}
 		$subscription->update_meta_data( '_p2flux_env', $environment );
 		$subscription->update_meta_data( '_p2flux_recipient', $recipient );

@@ -244,9 +244,11 @@ class P2Flux_WC_Auth_History {
 	 * The pending setup, if one is still live.
 	 *
 	 * @param WC_Subscription|WC_Order $subscription Subscription.
+	 * @param bool                     $expired_too  Also one that expired: a Tron setup signed (and paid) in time
+	 *                                               whose webhook arrives later is still this order's.
 	 * @return array<string,mixed>|null
 	 */
-	public static function pending( $subscription ) {
+	public static function pending( $subscription, $expired_too = false ) {
 		$stored = $subscription->get_meta( self::PENDING_META );
 		if ( is_string( $stored ) && '' !== $stored ) {
 			$stored = json_decode( $stored, true );
@@ -255,7 +257,7 @@ class P2Flux_WC_Auth_History {
 			return null;
 		}
 
-		if ( isset( $stored['expires'] ) && (int) $stored['expires'] <= time() ) {
+		if ( ! $expired_too && isset( $stored['expires'] ) && (int) $stored['expires'] <= time() ) {
 			return null;
 		}
 

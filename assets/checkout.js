@@ -317,9 +317,21 @@
 						say( config.i18n.confirming, 'busy' );
 						paymentMayExist();
 					}
+					if ( 'review' === result.status ) {
+						window.clearInterval( timer );
+						review();
+					}
 				} )
 				.catch( function () {} );
 		}, 12000 );
+	}
+
+	// Paid, but in a way only the store can settle (P2Flux reports it, the store confirms by hand): no more waiting.
+	function review() {
+		settled = true;
+		transactionKnown();
+		paymentMayExist();
+		say( config.i18n.review, 'warn' );
 	}
 
 	function hostedUrl() {
@@ -459,6 +471,9 @@
 					say( config.i18n.confirming, 'busy' );
 					paymentMayExist();
 				}
+				if ( 'review' === result.status ) {
+					review();
+				}
 			} )
 			.catch( function () {} );
 	}
@@ -480,7 +495,9 @@
 					if ( 'confirming' === result.status ) {
 						transactionKnown();
 					}
-					if ( 'wait' === result.status ) {
+					if ( 'review' === result.status ) {
+						review();
+					} else if ( 'wait' === result.status ) {
 						say( config.i18n.wait, 'warn' );
 					} else {
 						say(

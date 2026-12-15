@@ -404,25 +404,75 @@ class P2Flux_WC_Payments {
 	}
 
 	/**
+	 * A USDT payment on Tron that P2Flux saw but will not count by itself (review M5): it came after the payment
+	 * window (`late`), short (`underpaid`), or could be this order's (`possible`). The merchant accepts or refunds
+	 * it in P2Flux; once accepted the API reports it valid and it settles here like any late payment (an order
+	 * this plugin let WooCommerce cancel comes back). Until then the order says so once per state, a person is
+	 * told, and the order is not cancelled automatically. True when the answer was one of those.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param array    $found The recovery answer.
+	 * @return bool
+	 */
+	public static function tron_unsettled( $order, array $found ) {
+		$state = (string) ( $found['order_status'] ?? '' );
+		if ( ! empty( $found['valid'] ) || ! in_array( $state, array( 'late', 'underpaid', 'possible' ), true ) ) {
+			return false;
+		}
+		if ( $state === (string) $order->get_meta( '_p2flux_tron_unsettled' ) ) {
+			return true;
+		}
+		$order->update_meta_data( '_p2flux_tron_unsettled', $state );
+		$order->delete_meta_data( '_p2flux_needs_attention' ); // A new state is said again.
+		$notes = array(
+			'late'      => __( 'P2Flux: a USDT payment for this order arrived on Tron after the payment window closed. P2Flux does not count it until you accept it (or you refund it) in P2Flux; once accepted, this order is paid automatically. The order is not cancelled meanwhile.', 'p2flux-for-woocommerce' ),
+			'underpaid' => __( 'P2Flux: a USDT payment for this order arrived on Tron for less than the order total. P2Flux does not count it until the rest arrives or you accept it in P2Flux; otherwise refund it. The order is not cancelled meanwhile.', 'p2flux-for-woocommerce' ),
+			'possible'  => __( 'P2Flux: a USDT transfer on Tron may be this order’s payment, but P2Flux could not match it for certain. Accept it for this order in P2Flux, or refund it. The order is not cancelled meanwhile.', 'p2flux-for-woocommerce' ),
+		);
+		P2Flux_WC_Jobs::needs_attention( $order, $notes[ $state ] );
+
+		return true;
+	}
+
+	/**
 	 * A second payment on the other network of a dual order (a Base order that also takes USDT).
 	 *
 	 * P2Flux counts one payment per order and answers any other `PAYMENT_ALREADY_PROCESSED` /
 	 * `PAID_ON_OTHER_NETWORK`: real money in the merchant's wallet that pays nothing. Recorded for a
 	 * refund exactly like a second payment on the same network; anything else found-but-invalid is ignored.
 	 *
+	 * An UNPAID order answered so (review M3): the API found the payment on the Base leg to be the second one, so
+	 * the one that counts was made on Tron - and the Base API names only the Base transaction. The store cannot
+	 * see the winning payment, so it never waits for it: the order is handed to a person once, kept from
+	 * auto-cancel, and the pay page says so. Returns true then.
+	 *
 	 * @param WC_Order $order  Order.
 	 * @param string   $intent Intent that was asked about.
 	 * @param array    $found  The recovery answer.
-	 * @return void
+	 * @return bool True when the order needs a person (nothing settled here).
 	 */
 	public static function other_network( $order, $intent, array $found ) {
 		if ( 'PAID_ON_OTHER_NETWORK' !== ( $found['reason'] ?? '' ) || empty( $found['tx_hash'] ) ) {
-			return;
+			return false;
 		}
 		$fresh = wc_get_order( $order->get_id() );
-		if ( ! $fresh || ! $fresh->is_paid() ) {
-			// The order's own payment is not recorded yet; the next look records it first.
-			return;
+		if ( ! $fresh ) {
+			return false;
+		}
+		if ( ! $fresh->is_paid() ) {
+			if ( ! $fresh->get_meta( '_p2flux_other_network_unseen' ) ) {
+				$fresh->update_meta_data( '_p2flux_other_network_unseen', (string) $found['tx_hash'] );
+				P2Flux_WC_Jobs::needs_attention(
+					$fresh,
+					sprintf(
+						/* translators: %s: explorer URL of the payment P2Flux reported. */
+						__( 'P2Flux reports that this order was paid on the other network first, and that this payment is a second one: %s. The first payment is not visible to the store, so the order was NOT marked paid. Find it in P2Flux (or on tronscan.org), then complete the order by hand and refund the second payment.', 'p2flux-for-woocommerce' ),
+						P2Flux_WC_Networks::tx_url( P2Flux_WC_Networks::BASE, (string) $fresh->get_meta( '_p2flux_env' ), (string) $found['tx_hash'] )
+					)
+				);
+			}
+
+			return true;
 		}
 		$item  = P2Flux_WC_Intents::find( $fresh, $intent );
 		$other = P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_order( $fresh ) ? P2Flux_WC_Networks::BASE : P2Flux_WC_Networks::TRON;
@@ -435,6 +485,8 @@ class P2Flux_WC_Payments {
 				'network' => $other,
 			)
 		);
+
+		return false;
 	}
 
 	/**
@@ -517,11 +569,13 @@ class P2Flux_WC_Payments {
 			);
 			$order->add_order_note(
 				sprintf(
-					/* translators: 1: amount, 2: explorer URL, 3: coin (USDC or USDT). */
-					__( 'P2Flux: a payment of %1$s %3$s arrived for an earlier version of this order and does NOT settle it. Review before fulfilling: %2$s', 'p2flux-for-woocommerce' ),
+					'USDT' === $coin
+						/* translators: 1: amount, 2: explorer URL. */
+						? __( 'P2Flux: a payment of %1$s USDT arrived for an earlier version of this order and does NOT settle it. Review before fulfilling: %2$s', 'p2flux-for-woocommerce' )
+						/* translators: 1: amount, 2: explorer URL. */
+						: __( 'P2Flux: a payment of %1$s USDC arrived for an earlier version of this order and does NOT settle it. Review before fulfilling: %2$s', 'p2flux-for-woocommerce' ),
 					$paid_amount,
-					$tx_url,
-					$coin
+					$tx_url
 				)
 			);
 			self::note_private( $order, $verdict );
@@ -791,11 +845,13 @@ class P2Flux_WC_Payments {
 		);
 		$order->add_order_note(
 			sprintf(
-				/* translators: 1: amount, 2: explorer URL, 3: coin (USDC or USDT). */
-				__( 'P2Flux: a second payment of %1$s %3$s arrived for this order after it was already paid. It has NOT been applied to the order - refund it to the customer: %2$s', 'p2flux-for-woocommerce' ),
+				P2Flux_WC_Networks::TRON === $network
+					/* translators: 1: amount, 2: explorer URL. */
+					? __( 'P2Flux: a second payment of %1$s USDT arrived for this order after it was already paid. It has NOT been applied to the order - refund it to the customer: %2$s', 'p2flux-for-woocommerce' )
+					/* translators: 1: amount, 2: explorer URL. */
+					: __( 'P2Flux: a second payment of %1$s USDC arrived for this order after it was already paid. It has NOT been applied to the order - refund it to the customer: %2$s', 'p2flux-for-woocommerce' ),
 				$paid_amount,
-				P2Flux_WC_Networks::tx_url( $network, (string) $order->get_meta( '_p2flux_env' ), $hash ),
-				P2Flux_WC_Networks::coin( $network )
+				P2Flux_WC_Networks::tx_url( $network, (string) $order->get_meta( '_p2flux_env' ), $hash )
 			)
 		);
 		self::note_private( $order, $verdict );
