@@ -28,6 +28,7 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		$this->icon               = plugins_url( 'assets/p2flux-mark.svg', P2FLUX_WC_FILE );
 		$this->method_title       = __( 'P2Flux', 'p2flux-for-woocommerce' );
 		$this->method_description = __( 'Accept USDC on Base directly to your own wallet. Non-custodial: payments go from the customer’s wallet to yours, and P2Flux never holds your money.', 'p2flux-for-woocommerce' );
+		// The network picker, only for a store that takes both (payment_fields()).
 		$this->has_fields         = false;
 
 		/*
@@ -53,6 +54,7 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 
 		$this->title       = $this->get_option( 'title' );
 		$this->description = $this->get_option( 'description' );
+		$this->has_fields  = count( P2Flux_WC_Networks::enabled( $this->settings ) ) > 1;
 
 		add_action( 'woocommerce_update_options_payment_gateways_' . $this->id, array( $this, 'process_admin_options' ) );
 		add_action( 'woocommerce_receipt_' . $this->id, array( $this, 'receipt_page' ) );
@@ -99,6 +101,23 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 				'type'        => 'text',
 				'placeholder' => '0x…',
 				'description' => __( 'Your own wallet address on Base. Payments arrive here directly. Changing it affects new payments and new subscriptions only: existing subscriptions keep paying the wallet the customer authorized, including when they re-authorize.', 'p2flux-for-woocommerce' ),
+			),
+			'networks'    => array(
+				'title'       => __( 'Networks', 'p2flux-for-woocommerce' ),
+				'type'        => 'select',
+				'options'     => array(
+					P2Flux_WC_Networks::BASE => __( 'USDC on Base only', 'p2flux-for-woocommerce' ),
+					P2Flux_WC_Networks::TRON => __( 'USDT on Tron only', 'p2flux-for-woocommerce' ),
+					P2Flux_WC_Networks::BOTH => __( 'Both — the customer chooses at checkout', 'p2flux-for-woocommerce' ),
+				),
+				'default'     => P2Flux_WC_Networks::BASE,
+				'description' => __( 'Which coin and network customers pay with. Each one needs its own wallet below. Orders and subscriptions keep the network they were paid on, so changing this never affects existing ones. Same P2Flux fees on both. On Tron the customer pays the network fee in TRX.', 'p2flux-for-woocommerce' ),
+			),
+			'tron_recipient' => array(
+				'title'       => __( 'Payout wallet on Tron', 'p2flux-for-woocommerce' ),
+				'type'        => 'text',
+				'placeholder' => 'T…',
+				'description' => __( 'Your own Tron address (starts with T). USDT payments arrive here directly. Needed only when Tron is selected above; a Tron-only store needs no Base wallet.', 'p2flux-for-woocommerce' ),
 			),
 			'sponsored'   => array(
 				'title'       => __( 'No-ETH checkout', 'p2flux-for-woocommerce' ),
@@ -167,7 +186,8 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		if ( ! P2Flux_WC_Money::supported_platform() || ! function_exists( 'sodium_crypto_secretbox' ) ) {
 			return false;
 		}
-		if ( ! self::valid_recipient( $this->get_option( 'recipient' ) ) ) {
+		// A network is offered only with a valid wallet for it; a Base-only store reads exactly what it did.
+		if ( ! P2Flux_WC_Networks::enabled( $this->settings ) ) {
 			return false;
 		}
 		if ( null === $this->rate() ) {
@@ -183,6 +203,88 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		}
 
 		return true;
+	}
+
+	/**
+	 * A Tron address must pass its checksum before it is saved: USDT sent to a mistyped address is gone.
+	 * An empty field is fine (no Tron).
+	 *
+	 * @param string $key   Field key.
+	 * @param string $value Posted value.
+	 * @return string
+	 */
+	public function validate_tron_recipient_field( $key, $value ) {
+		$value = trim( (string) $value );
+		if ( '' !== $value && ! P2Flux_WC_Networks::valid_tron_address( $value ) ) {
+			if ( class_exists( 'WC_Admin_Settings' ) ) {
+				WC_Admin_Settings::add_error( __( 'The Tron payout wallet is not a valid Tron address (T…, 34 characters, with a correct checksum). It was not saved.', 'p2flux-for-woocommerce' ) );
+			}
+
+			return (string) $this->get_option( $key );
+		}
+
+		return $value;
+	}
+
+	/**
+	 * The network picker at checkout, shown only when the store takes both networks.
+	 *
+	 * @return void
+	 */
+	public function payment_fields() {
+		$description = $this->get_description();
+		if ( $description ) {
+			echo wp_kses_post( wpautop( wptexturize( $description ) ) );
+		}
+		if ( ! $this->has_fields ) {
+			return;
+		}
+		?>
+		<fieldset class="p2flux-networks">
+			<legend><?php esc_html_e( 'Pay with', 'p2flux-for-woocommerce' ); ?></legend>
+			<?php foreach ( self::network_choices() as $value => $label ) : ?>
+				<label class="p2flux-networks__option">
+					<input type="radio" name="p2flux_network" value="<?php echo esc_attr( $value ); ?>" <?php checked( P2Flux_WC_Networks::BASE, $value ); ?> />
+					<?php echo esc_html( $label ); ?>
+				</label>
+			<?php endforeach; ?>
+		</fieldset>
+		<?php
+	}
+
+	/**
+	 * What the picker offers, by network: the coin and the network, which is what a customer's wallet holds.
+	 *
+	 * @return array<string,string>
+	 */
+	public static function network_choices() {
+		return array(
+			P2Flux_WC_Networks::BASE => __( 'USDC on Base', 'p2flux-for-woocommerce' ),
+			P2Flux_WC_Networks::TRON => __( 'USDT on Tron', 'p2flux-for-woocommerce' ),
+		);
+	}
+
+	/**
+	 * The network a new payment for this order uses (P2Flux_WC_Networks::for_order()).
+	 *
+	 * @param WC_Order $order Order.
+	 * @return string
+	 */
+	public function network_for( $order ) {
+		return P2Flux_WC_Networks::for_order( $order, $this->settings );
+	}
+
+	/**
+	 * What a one-time intent for this order is made of (P2Flux_WC_Networks::one_time_context()).
+	 *
+	 * @param WC_Order $order       Order.
+	 * @param int      $units       Amount in micro-units.
+	 * @param string   $rate        Store currency per coin.
+	 * @param string   $environment TEST | LIVE.
+	 * @return array<string,mixed>|WP_Error
+	 */
+	public function one_time_context( $order, $units, $rate, $environment ) {
+		return P2Flux_WC_Networks::one_time_context( $order, $this->settings, $units, $rate, $environment );
 	}
 
 	/**
@@ -317,6 +419,13 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 			return array( 'result' => 'failure' );
 		}
 
+		// The customer's pick (both networks only), kept so the pay page and a reload honour it.
+		$picked = P2Flux_WC_Networks::posted_choice();
+		if ( '' !== $picked && count( P2Flux_WC_Networks::enabled( $this->settings ) ) > 1 ) {
+			$order->update_meta_data( P2Flux_WC_Networks::CHOICE_META, $picked );
+			$order->save();
+		}
+
 		$native = $this->native_product_in( $order );
 		if ( $native && ! $order->get_meta( P2Flux_WC_Subscriptions::NATIVE_META ) ) {
 			$created = $this->create_native_subscription( $order, $native );
@@ -366,15 +475,12 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 			);
 		}
 
-		return P2Flux_WC_Payments::ensure_intent(
-			$order,
-			array(
-				'units'       => $units,
-				'recipient'   => strtolower( (string) $this->get_option( 'recipient' ) ),
-				'environment' => P2Flux_WC_Client::current_environment(),
-				'rate'        => $rate,
-			)
-		);
+		$context = $this->one_time_context( $order, $units, $rate, P2Flux_WC_Client::current_environment() );
+		if ( is_wp_error( $context ) ) {
+			return $context;
+		}
+
+		return P2Flux_WC_Payments::ensure_intent( $order, $context );
 	}
 
 	/**
@@ -419,21 +525,45 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 			return array( 'setup_token' => '' );
 		}
 
+		/* A native subscription was created a moment ago with its network; a WooCommerce Subscriptions one
+		 * takes the order's. Either way the network is fixed from here: there is no cross-network subscription. */
+		$network = P2Flux_WC_Subscriptions::is_native( $subscription ) && '' !== (string) $subscription->get_meta( P2Flux_WC_Networks::PAID_META )
+			? (string) $subscription->get_meta( P2Flux_WC_Networks::PAID_META )
+			: $this->network_for( $order );
+		if ( '' === $network ) {
+			return new WP_Error( 'p2flux_wallet', __( 'This store has no payout wallet set up for P2Flux.', 'p2flux-for-woocommerce' ) );
+		}
+
 		$pending = P2Flux_WC_Auth_History::pending( $subscription );
-		if ( $pending && P2Flux_WC_Auth_History::reusable( $pending ) && (int) $pending['units'] === $units && (int) $pending['period'] === $period ) {
+		if ( $pending && P2Flux_WC_Auth_History::reusable( $pending ) && (int) $pending['units'] === $units && (int) $pending['period'] === $period
+			&& P2Flux_WC_Networks::of_record( $pending ) === $network ) {
 			return $pending;
 		}
 
 		$environment = P2Flux_WC_Client::current_environment();
-		$recipient   = strtolower( (string) $this->get_option( 'recipient' ) );
-		$client      = P2Flux_WC_Client::for_environment( $environment );
+		$recipient = P2Flux_WC_Networks::recipient( $network, $this->settings );
+		$client    = P2Flux_WC_Client::for_environment( $environment );
+		$tron      = P2Flux_WC_Networks::TRON === $network;
 
-		$terms = array(
-			'recipient' => $recipient,
-			'amount'    => P2Flux_WC_Money::format( $units ),
-			'period'    => $period,
-			'allowance' => P2Flux_WC_Money::allowance_term( (string) $this->get_option( 'allowance', 'unlimited' ) ),
-		) + P2Flux_WC_Client::setup_version_term( $units );
+		if ( $tron ) {
+			$problem = self::tron_subscription_problem( $order, $units, $period, $environment );
+			if ( null !== $problem ) {
+				return $problem;
+			}
+			// Tron takes no approval size and no contract version: the buyer approves the amount plus the network fee cap.
+			$terms = array(
+				'recipient' => $recipient,
+				'amount'    => P2Flux_WC_Money::format( $units ),
+				'period'    => $period,
+			);
+		} else {
+			$terms = array(
+				'recipient' => $recipient,
+				'amount'    => P2Flux_WC_Money::format( $units ),
+				'period'    => $period,
+				'allowance' => P2Flux_WC_Money::allowance_term( (string) $this->get_option( 'allowance', 'unlimited' ) ),
+			) + P2Flux_WC_Client::setup_version_term( $units );
+		}
 		// The signup order's number; each renewal charge later carries its own (P2Flux_WC_Charger).
 		$merchant_ref = P2Flux_WC_Client::merchant_ref( $order );
 		if ( null !== $merchant_ref ) {
@@ -450,7 +580,7 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 
 		$record = array(
 			'purpose'      => 'initial',
-			'allowance'    => (string) $this->get_option( 'allowance', 'unlimited' ),
+			'allowance'    => $tron ? 'tron' : (string) $this->get_option( 'allowance', 'unlimited' ),
 			'setup_token'  => (string) $setup['setup_token'],
 			'salt'         => isset( $setup['salt'] ) ? (string) $setup['salt'] : '',
 			// Signable (and its signature accepted) until the token expires; offered again only until reuse_until.
@@ -463,9 +593,16 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 			'order_id'     => $order->get_id(),
 			'contract_version' => P2Flux_WC_Client::version_of( $setup ),
 		);
+		if ( $tron ) {
+			$record = array_merge( $record, P2Flux_WC_Webhook::tron_setup_fields( $setup ) );
+		}
 
 		P2Flux_WC_Auth_History::set_pending( $subscription, $record );
 
+		if ( $tron ) {
+			$subscription->update_meta_data( P2Flux_WC_Networks::PAID_META, P2Flux_WC_Networks::TRON );
+			$order->update_meta_data( P2Flux_WC_Networks::PAID_META, P2Flux_WC_Networks::TRON );
+		}
 		$subscription->update_meta_data( '_p2flux_env', $environment );
 		$subscription->update_meta_data( '_p2flux_recipient', $recipient );
 		$subscription->update_meta_data( '_p2flux_units', $units );
@@ -645,6 +782,11 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 			return new WP_Error( 'p2flux_native_amount', __( 'This order total does not match the subscription price P2Flux can collect.', 'p2flux-for-woocommerce' ) );
 		}
 
+		$network = $this->network_for( $order );
+		if ( '' === $network ) {
+			return new WP_Error( 'p2flux_wallet', __( 'This store has no payout wallet set up for P2Flux.', 'p2flux-for-woocommerce' ) );
+		}
+
 		$subscription = P2Flux_WC_Native_Subscription::create(
 			array(
 				'user_id'         => $order->get_customer_id(),
@@ -656,11 +798,15 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 				'product_name'    => $product->get_name(),
 				'interval_type'   => P2Flux_WC_Native_Product::interval( $product ),
 				'env'             => P2Flux_WC_Client::current_environment(),
-				'recipient'       => strtolower( (string) $this->get_option( 'recipient' ) ),
+				'recipient'       => P2Flux_WC_Networks::recipient( $network, $this->settings ),
 			)
 		);
 		if ( ! $subscription ) {
 			return new WP_Error( 'p2flux_native_store', __( 'The subscription could not be recorded. Please try again.', 'p2flux-for-woocommerce' ) );
+		}
+		if ( P2Flux_WC_Networks::TRON === $network ) {
+			$subscription->update_meta_data( P2Flux_WC_Networks::PAID_META, P2Flux_WC_Networks::TRON );
+			$subscription->save();
 		}
 
 		$order->update_meta_data( P2Flux_WC_Subscriptions::NATIVE_META, $subscription->get_id() );
@@ -670,6 +816,34 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		$subscription->add_order_note( sprintf( __( 'Native subscription #%1$d created for order #%2$d.', 'p2flux-for-woocommerce' ), $subscription->get_id(), $order->get_id() ) );
 
 		return $subscription;
+	}
+
+	/**
+	 * Why a Tron subscription cannot be set up for this order, or null.
+	 *
+	 * Tron hands the subscription to the store only through the webhook (its checkout window sends the
+	 * page nothing), so a store P2Flux cannot reach cannot take one. The API's own limits are checked
+	 * here too, so the customer reads a sentence instead of a refused setup.
+	 *
+	 * @param WC_Order $order       Parent order.
+	 * @param int      $units       Amount per period.
+	 * @param int      $period      Seconds.
+	 * @param string   $environment TEST | LIVE.
+	 * @return WP_Error|null
+	 */
+	public static function tron_subscription_problem( $order, $units, $period, $environment ) {
+		$extras = P2Flux_WC_Webhook::setup_extras( $order );
+		if ( empty( $extras['notify_url'] ) ) {
+			return new WP_Error( 'p2flux_tron_webhook', __( 'USDT subscriptions need this store to be reachable over https. Please choose USDC on Base for this subscription.', 'p2flux-for-woocommerce' ) );
+		}
+		if ( (int) $units < P2Flux_WC_Networks::TRON_MIN_UNITS ) {
+			return new WP_Error( 'p2flux_bounds', __( 'USDT subscriptions start at 1 USDT per period. Please choose USDC on Base for this subscription.', 'p2flux-for-woocommerce' ) );
+		}
+		if ( (int) $period < P2Flux_WC_Networks::tron_min_period( $environment ) ) {
+			return new WP_Error( 'p2flux_period', __( 'USDT subscriptions renew at most once a day. Please choose USDC on Base for this subscription.', 'p2flux-for-woocommerce' ) );
+		}
+
+		return null;
 	}
 
 	/**

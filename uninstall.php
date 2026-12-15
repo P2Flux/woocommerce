@@ -20,7 +20,7 @@ delete_option( 'woocommerce_p2flux_settings' );
 global $wpdb;
 
 // Cached exchange rates: derived data, worth nothing once the plugin is gone.
-$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_p2flux_wc_rate_%' OR option_name LIKE '_transient_timeout_p2flux_wc_rate_%'" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange -- uninstall: the plugin removes its own rows and tables.
+$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_p2flux_wc_rate_%' OR option_name LIKE '_transient_timeout_p2flux_wc_rate_%' OR option_name LIKE '_transient_p2flux_wc_tron_fee_%' OR option_name LIKE '_transient_timeout_p2flux_wc_tron_fee_%'" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange -- uninstall: the plugin removes its own rows and tables.
 // 1.1.0: whether sponsored payments are supported, per environment.
 delete_transient( 'p2flux_wc_caps_test' );
 delete_transient( 'p2flux_wc_caps_mainnet' );

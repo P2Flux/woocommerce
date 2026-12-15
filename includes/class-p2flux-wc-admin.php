@@ -66,6 +66,9 @@ class P2Flux_WC_Admin {
 		$refund      = P2Flux_WC_Refunds::state( $order );
 		$live        = P2Flux_WC_Client::LIVE === $environment;
 		$period      = $order->get_meta( '_p2flux_period_index' );
+		// The network that paid it; an order without one is a Base order, as every order before 1.5.0.
+		$network     = P2Flux_WC_Networks::of_order( $order );
+		$coin        = P2Flux_WC_Networks::coin( $network );
 
 		echo '<div class="p2flux-box">';
 		echo '<dl class="p2flux-box__rows">';
@@ -74,17 +77,19 @@ class P2Flux_WC_Admin {
 		printf(
 			'<span class="p2flux-box__pill %s">%s</span>',
 			$live ? 'p2flux-box__pill--live' : 'p2flux-box__pill--test',
-			esc_html( $live ? __( 'Base Mainnet', 'p2flux-for-woocommerce' ) : __( 'Base Sepolia · test', 'p2flux-for-woocommerce' ) )
+			esc_html( P2Flux_WC_Networks::label( $network, $environment ) )
 		);
 		echo '</dd>';
 
 		if ( $units > 0 ) {
-			echo '<dt>' . esc_html__( 'Paid', 'p2flux-for-woocommerce' ) . '</dt><dd>' . esc_html( P2Flux_WC_Money::display( $units ) ) . ' USDC</dd>';
+			echo '<dt>' . esc_html__( 'Paid', 'p2flux-for-woocommerce' ) . '</dt><dd>' . esc_html( P2Flux_WC_Money::display( $units ) . ' ' . $coin ) . '</dd>';
 		}
 		if ( '' !== (string) $period ) {
 			echo '<dt>' . esc_html__( 'Billing period', 'p2flux-for-woocommerce' ) . '</dt><dd>' . esc_html( (string) (int) $period ) . '</dd>';
 		}
-		if ( $units > 0 ) {
+		if ( $units > 0 && P2Flux_WC_Networks::TRON === $network ) {
+			echo '<dt>' . esc_html__( 'Fees', 'p2flux-for-woocommerce' ) . '</dt><dd>' . esc_html( P2Flux_WC_Money::fee_text( 2, '' !== (string) $period, false, $coin ) ) . '</dd>';
+		} elseif ( $units > 0 ) {
 			// An order from before 1.4.0 has no version: it was paid on v1.
 			$version = 2 === (int) $order->get_meta( '_p2flux_contract_version' ) ? 2 : 1;
 			$fees    = P2Flux_WC_Money::fee_text( $version, '' !== (string) $period, P2Flux_WC_Sponsorship::SPONSORED === $order->get_meta( '_p2flux_gas_mode' ) );
@@ -92,7 +97,7 @@ class P2Flux_WC_Admin {
 			echo '<dt>' . esc_html__( 'Fees', 'p2flux-for-woocommerce' ) . '</dt><dd>' . esc_html( sprintf( __( '%1$s (contracts v%2$d)', 'p2flux-for-woocommerce' ), $fees, $version ) ) . '</dd>';
 		}
 		if ( P2Flux_WC_Refunds::REFUNDED === $refund['status'] ) {
-			echo '<dt>' . esc_html__( 'Refund', 'p2flux-for-woocommerce' ) . '</dt><dd><span class="p2flux-box__pill p2flux-box__pill--refunded">' . esc_html__( 'Refunded in USDC', 'p2flux-for-woocommerce' ) . '</span></dd>';
+			echo '<dt>' . esc_html__( 'Refund', 'p2flux-for-woocommerce' ) . '</dt><dd><span class="p2flux-box__pill p2flux-box__pill--refunded">' . esc_html( sprintf( /* translators: %s: coin (USDC or USDT). */ __( 'Refunded in %s', 'p2flux-for-woocommerce' ), $coin ) ) . '</span></dd>';
 		}
 
 		echo '</dl>';
@@ -100,7 +105,7 @@ class P2Flux_WC_Admin {
 		if ( '' !== $hash ) {
 			printf(
 				'<a class="p2flux-box__link" href="%s" target="_blank" rel="noopener noreferrer">%s ↗</a>',
-				esc_url( $explorer . '/tx/' . $hash ),
+				esc_url( P2Flux_WC_Networks::tx_url( $network, $environment, $hash ) ),
 				esc_html__( 'View the transaction', 'p2flux-for-woocommerce' )
 			);
 		}
@@ -125,7 +130,10 @@ class P2Flux_WC_Admin {
 			echo '<p class="p2flux-box__warning">' . esc_html__( 'P2Flux answered about a billing period that belongs to another order. Review both orders before fulfilling.', 'p2flux-for-woocommerce' ) . '</p>';
 		}
 
-		if ( 'no' === $order->get_meta( '_p2flux_refundable' ) ) {
+		$tron_refund = P2Flux_WC_Refunds::tron_unsupported( $order );
+		if ( null !== $tron_refund && P2Flux_WC_Refunds::REFUNDED !== $refund['status'] ) {
+			echo '<p class="p2flux-box__warning">' . esc_html( $tron_refund->get_error_message() ) . '</p>';
+		} elseif ( 'no' === $order->get_meta( '_p2flux_refundable' ) ) {
 			echo '<p class="p2flux-box__warning">' . esc_html__( 'Paid privately (through a privacy service such as Hinkal): P2Flux cannot refund it. To refund, ask the customer for a wallet address and send it from your own wallet.', 'p2flux-for-woocommerce' ) . '</p>';
 		} else {
 			self::render_refund( $order, $refund, $hash );
@@ -170,7 +178,7 @@ class P2Flux_WC_Admin {
 		printf(
 			'<p class="p2flux-box__actions"><button type="button" class="button button-primary" id="p2flux-refund" data-order="%d">%s</button></p>',
 			(int) $order->get_id(),
-			esc_html__( 'Refund in USDC', 'p2flux-for-woocommerce' )
+			esc_html( sprintf( /* translators: %s: coin (USDC or USDT). */ __( 'Refund in %s', 'p2flux-for-woocommerce' ), P2Flux_WC_Networks::coin( P2Flux_WC_Networks::of_order( $order ) ) ) )
 		);
 		echo '<p class="p2flux-box__status" id="p2flux-refund-status" role="status" aria-live="polite"></p>';
 		echo '</div>';
@@ -237,8 +245,17 @@ class P2Flux_WC_Admin {
 			return;
 		}
 
-		if ( ! P2Flux_WC_Gateway::valid_recipient( isset( $settings['recipient'] ) ? $settings['recipient'] : '' ) ) {
+		$selected = isset( $settings['networks'] ) ? (string) $settings['networks'] : P2Flux_WC_Networks::BASE;
+		$enabled  = P2Flux_WC_Networks::enabled( $settings );
+		if ( ! $enabled ) {
 			self::notice( __( 'P2Flux is enabled but has no valid payout wallet, so it is not being offered at checkout.', 'p2flux-for-woocommerce' ) );
+		} elseif ( P2Flux_WC_Networks::BOTH === $selected && 1 === count( $enabled ) ) {
+			self::notice(
+				P2Flux_WC_Networks::BASE === $enabled[0]
+					? __( 'P2Flux is set to take USDC and USDT, but the Tron payout wallet is missing or invalid, so only USDC on Base is offered.', 'p2flux-for-woocommerce' )
+					: __( 'P2Flux is set to take USDC and USDT, but the Base payout wallet is missing or invalid, so only USDT on Tron is offered.', 'p2flux-for-woocommerce' ),
+				'warning'
+			);
 		}
 
 		$health = self::store_screen() ? P2Flux_WC_Jobs::health() : '';
@@ -315,7 +332,7 @@ class P2Flux_WC_Admin {
 	private static function notice( $message, $level = 'error' ) {
 		printf(
 			'<div class="notice notice-%s"><p>%s</p></div>',
-			'info' === $level ? 'info' : 'error',
+			in_array( $level, array( 'info', 'warning' ), true ) ? $level : 'error',
 			esc_html( $message )
 		);
 	}

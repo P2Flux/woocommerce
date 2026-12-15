@@ -266,7 +266,13 @@ class P2Flux_WC_Money {
 	 * @param bool $sponsored A one-time payment whose network fee the customer paid in USDC.
 	 * @return string
 	 */
-	public static function fee_text( $version, $recurring, $sponsored = false ) {
+	public static function fee_text( $version, $recurring, $sponsored = false, $coin = 'USDC' ) {
+		if ( 'USDT' === $coin ) {
+			// Tron: the same P2Flux fees as Base v2; the network fee is the customer's (TRX), or on renewals capped as signed.
+			return $recurring
+				? __( 'P2Flux subscription fee, plus the Tron network fee of each renewal (at most what the customer signed); amounts in the order notes', 'p2flux-for-woocommerce' )
+				: __( '1% plus any fixed fee P2Flux charges on Tron; amounts in the order notes', 'p2flux-for-woocommerce' );
+		}
 		$v2 = 2 === (int) $version;
 		if ( $recurring ) {
 			return $v2 ? __( '1.5% + 0.05 USDC per payment', 'p2flux-for-woocommerce' ) : __( '2% + 0.10 USDC per payment', 'p2flux-for-woocommerce' );

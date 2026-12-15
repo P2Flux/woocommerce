@@ -18,6 +18,7 @@ function __( $text, $domain = '' ) {
 	return $text;
 }
 require __DIR__ . '/../includes/class-p2flux-wc-money.php';
+require __DIR__ . '/../includes/class-p2flux-wc-networks.php';
 require __DIR__ . '/../includes/class-p2flux-wc-calendar.php';
 require __DIR__ . '/../includes/class-p2flux-wc-crypto.php';
 require __DIR__ . '/../includes/class-p2flux-wc-collection.php';

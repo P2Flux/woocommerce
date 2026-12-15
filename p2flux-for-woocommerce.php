@@ -41,6 +41,7 @@ function p2flux_wc_load() {
 	foreach (
 		array(
 			'money',
+			'networks',
 			'crypto',
 			'logger',
 			'client',

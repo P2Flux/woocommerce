@@ -43,7 +43,75 @@
 		return element( 'span', { className: 'p2flux-method' }, parts );
 	}
 
-	function Description() {
+	/**
+	 * The network picker, for a store that takes both USDC on Base and USDT on Tron. The choice travels
+	 * with the order as `p2flux_network` (the classic checkout posts the same field); the server checks
+	 * it against the networks the store takes and falls back to Base, whose checkout can still offer USDT.
+	 */
+	function NetworkPicker( props ) {
+		var choices = settings.networks || [];
+		var useState = window.wp.element.useState;
+		var useEffect = window.wp.element.useEffect;
+		var state = useState( choices.length ? choices[ 0 ].value : '' );
+		var picked = state[ 0 ];
+		var setPicked = state[ 1 ];
+		var registration = props && props.eventRegistration ? props.eventRegistration : {};
+		var onSetup = registration.onPaymentSetup || registration.onPaymentProcessing;
+		var success = props && props.emitResponse ? props.emitResponse.responseTypes.SUCCESS : 'success';
+
+		useEffect(
+			function () {
+				if ( ! onSetup || choices.length < 2 ) {
+					return undefined;
+				}
+				return onSetup( function () {
+					return { type: success, meta: { paymentMethodData: { p2flux_network: picked } } };
+				} );
+			},
+			[ onSetup, picked ]
+		);
+
+		if ( choices.length < 2 ) {
+			return null;
+		}
+
+		return element(
+			'fieldset',
+			{ className: 'p2flux-networks' },
+			[ element( 'legend', { key: 'legend' }, __( 'Pay with', 'p2flux-for-woocommerce' ) ) ].concat(
+				choices.map( function ( choice ) {
+					return element(
+						'label',
+						{ key: choice.value, className: 'p2flux-networks__option' },
+						element( 'input', {
+							type: 'radio',
+							name: 'p2flux_network',
+							value: choice.value,
+							checked: picked === choice.value,
+							onChange: function () {
+								setPicked( choice.value );
+							},
+						} ),
+						' ' + choice.label
+					);
+				} )
+			)
+		);
+	}
+
+	function testNetworkNote() {
+		var values = ( settings.networks || [] ).map( function ( choice ) {
+			return choice.value;
+		} );
+		if ( values.indexOf( 'tron' ) === -1 ) {
+			return __( 'Test mode: settles on Base Sepolia and moves no real money.', 'p2flux-for-woocommerce' );
+		}
+		return values.length === 1
+			? __( 'Test mode: settles on Tron Nile and moves no real money.', 'p2flux-for-woocommerce' )
+			: __( 'Test mode: settles on Base Sepolia or Tron Nile and moves no real money.', 'p2flux-for-woocommerce' );
+	}
+
+	function Description( props ) {
 		var lines = [];
 		var text = decode( settings.description || '' );
 
@@ -72,11 +140,13 @@
 					element(
 						'strong',
 						null,
-						__( 'Test mode: settles on Base Sepolia and moves no real money.', 'p2flux-for-woocommerce' )
+						testNetworkNote()
 					)
 				)
 			);
 		}
+
+		lines.push( element( NetworkPicker, Object.assign( { key: 'networks' }, props ) ) );
 
 		return element( 'div', null, lines );
 	}

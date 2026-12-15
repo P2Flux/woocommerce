@@ -16,6 +16,7 @@ require __DIR__ . '/../includes/vendor/p2flux/P2FluxException.php';
 require __DIR__ . '/../includes/vendor/p2flux/ChargeResult.php';
 require __DIR__ . '/../includes/vendor/p2flux/P2FluxClient.php';
 require __DIR__ . '/../includes/class-p2flux-wc-money.php';
+require __DIR__ . '/../includes/class-p2flux-wc-networks.php';
 require __DIR__ . '/../includes/class-p2flux-wc-crypto.php';
 require __DIR__ . '/../includes/class-p2flux-wc-logger.php';
 require __DIR__ . '/../includes/class-p2flux-wc-client.php';
