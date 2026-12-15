@@ -208,6 +208,16 @@ class P2Flux_WC_Charger {
 			return self::refused( 'ALREADY_PAID', 'This billing period was already collected.' );
 		}
 
+		/*
+		 * A Tron subscription exists only once its first period is paid: the buyer pays it when signing.
+		 * So period 0 is never charged - the chain's own status says it was collected, and that settles
+		 * the signup order (or the renewal a re-authorization was made for). The contract would refuse a
+		 * second charge for the period anyway; asking it is the cheaper way to the same answer.
+		 */
+		if ( P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $authorization ) && 0 === (int) $period ) {
+			return self::tron_first_period( $subscription, $order, $authorization, $capability );
+		}
+
 		// What we know before sending: the attempt time, which becomes the hint that lets a later
 		// recovery find the settlement in one query instead of searching a whole period.
 		// The renewal is collected on the contracts the customer signed - the capability decides that,
@@ -361,8 +371,23 @@ class P2Flux_WC_Charger {
 		 * already paid for is still recorded, and no later period is ever collected.
 		 */
 		if ( $proven ) {
+			P2Flux_WC_Collection::reset( $subscription, 'fee_wait' );
 			P2Flux_WC_Periods::set_state( $authorization['id'], $period, P2Flux_WC_Periods::SETTLED, array( 'tx_hash' => $hash ) );
 			self::mark_paid( $order, $authorization, $period, $hash, isset( $result->merchantRef ) ? $result->merchantRef : null );
+			if ( isset( $result->network ) && 'tron' === $result->network && null !== $result->net ) {
+				// What the merchant got from this USDT renewal, as P2Flux settled it (fees and network fee out of the amount).
+				$order->add_order_note(
+					sprintf(
+						/* translators: 1: net USDT, 2: P2Flux fee, 3: fixed fee, 4: network fee. */
+						__( 'P2Flux: you received %1$s USDT (P2Flux fee %2$s, fixed fee %3$s, Tron network fee %4$s USDT).', 'p2flux-for-woocommerce' ),
+						(string) $result->net,
+						(string) $result->fee,
+						(string) $result->fixedFee,
+						(string) $result->gasReimbursement
+					)
+				);
+				$order->save();
+			}
 
 			if ( $lifecycle ) {
 				$order->add_order_note( __( 'P2Flux: this charge was already in flight when the subscription was cancelled or suspended. The payment stands; no further periods will be collected.', 'p2flux-for-woocommerce' ) );
@@ -478,6 +503,55 @@ class P2Flux_WC_Charger {
 	}
 
 	/**
+	 * Settle a Tron authorization's period 0 from the chain, or wait for it. Called holding the lock,
+	 * with the period claimed by this order.
+	 *
+	 * @param object   $subscription  Subscription.
+	 * @param WC_Order $order         Order.
+	 * @param array    $authorization Authorization record.
+	 * @param string   $capability    Decrypted capability.
+	 * @return array<string,mixed>
+	 */
+	private static function tron_first_period( $subscription, $order, array $authorization, $capability ) {
+		$client = P2Flux_WC_Client::for_environment( isset( $authorization['environment'] ) ? $authorization['environment'] : P2Flux_WC_Client::current_environment() );
+		try {
+			$status = $client->status( $capability );
+		} catch ( \Exception $e ) {
+			$status = null;
+		}
+		$order_id = $order->get_id();
+
+		if ( is_array( $status ) && isset( $status['last_charged_period'] ) && (int) $status['last_charged_period'] >= 0 ) {
+			$tx = isset( $authorization['first_tx'] ) ? (string) $authorization['first_tx'] : '';
+			$tx = '' !== $tx ? '0x' . $tx : '';
+			P2Flux_WC_Periods::set_state( $authorization['id'], 0, P2Flux_WC_Periods::SETTLED, '' !== $tx ? array( 'tx_hash' => $tx ) : array() );
+			self::mark_paid( $order, $authorization, 0, $tx, null );
+
+			return array(
+				'status'  => 'charged',
+				'code'    => 'CHARGED',
+				'tx_hash' => $tx,
+				'message' => '',
+			);
+		}
+
+		// Not readable, or not paid yet (it is paid before the subscription exists, so this is rare): look again.
+		P2Flux_WC_Periods::set_state( $authorization['id'], 0, P2Flux_WC_Periods::RECONCILING );
+		$order->update_meta_data( '_p2flux_reconciling', 1 );
+		$order->update_meta_data( '_p2flux_auth_id', $authorization['id'] );
+		$order->update_meta_data( '_p2flux_period_index', 0 );
+		$order->save();
+		P2Flux_WC_Jobs::schedule( 'reconcile', $order_id, P2Flux_WC_Renewal::CONFIRMING_DELAY );
+
+		return array(
+			'status'  => 'reconciling',
+			'code'    => 'CONFIRMING',
+			'tx_hash' => '',
+			'message' => '',
+		);
+	}
+
+	/**
 	 * Record a proven settlement against an order.
 	 *
 	 * @param WC_Order $order         Order.
@@ -494,14 +568,31 @@ class P2Flux_WC_Charger {
 		$order->update_meta_data( '_p2flux_paid_units', isset( $authorization['units'] ) ? (int) $authorization['units'] : 0 );
 		$order->delete_meta_data( '_p2flux_reconciling' );
 
-		$explorer = P2Flux_WC_Client::explorer_url( isset( $authorization['environment'] ) ? $authorization['environment'] : P2Flux_WC_Client::current_environment() );
-		$order->add_order_note(
-			sprintf(
-				/* translators: 1: block explorer transaction URL. */
-				__( 'P2Flux collected this billing period. Transaction: %s', 'p2flux-for-woocommerce' ),
-				$explorer . '/tx/' . $hash
-			) . P2Flux_WC_Client::merchant_ref_note( $merchant_ref )
-		);
+		$environment = isset( $authorization['environment'] ) ? $authorization['environment'] : P2Flux_WC_Client::current_environment();
+		if ( P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $authorization ) ) {
+			$order->update_meta_data( P2Flux_WC_Networks::PAID_META, P2Flux_WC_Networks::TRON );
+			if ( '' !== $hash ) {
+				$order->update_meta_data( P2Flux_WC_Networks::TX_ID_META, P2Flux_WC_Networks::tx_id( P2Flux_WC_Networks::TRON, $hash ) );
+			}
+			$order->add_order_note(
+				'' !== $hash
+					? sprintf(
+						/* translators: 1: transaction URL. */
+						__( 'P2Flux collected this billing period in USDT on Tron. Transaction: %s', 'p2flux-for-woocommerce' ),
+						P2Flux_WC_Networks::tx_url( P2Flux_WC_Networks::TRON, $environment, $hash )
+					)
+					: __( 'P2Flux: this billing period was paid in USDT on Tron (the customer paid it when subscribing; the subscription on chain shows it collected). The transaction is added here when P2Flux reports it.', 'p2flux-for-woocommerce' )
+			);
+		} else {
+			$explorer = P2Flux_WC_Client::explorer_url( $environment );
+			$order->add_order_note(
+				sprintf(
+					/* translators: 1: block explorer transaction URL. */
+					__( 'P2Flux collected this billing period. Transaction: %s', 'p2flux-for-woocommerce' ),
+					$explorer . '/tx/' . $hash
+				) . P2Flux_WC_Client::merchant_ref_note( $merchant_ref )
+			);
+		}
 
 		$order->payment_complete( $hash );
 		$order->save();

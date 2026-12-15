@@ -310,7 +310,9 @@ class P2Flux_WC_Native_Account {
 	 * @return string
 	 */
 	public static function amount( $subscription ) {
-		return sprintf( '%s USDC / %s', P2Flux_WC_Money::display( (int) $subscription->get( 'amount_units' ) ), $subscription->interval_label() );
+		$coin = P2Flux_WC_Networks::TRON === (string) $subscription->get_meta( P2Flux_WC_Networks::PAID_META ) ? 'USDT' : 'USDC';
+
+		return sprintf( '%s %s / %s', P2Flux_WC_Money::display( (int) $subscription->get( 'amount_units' ) ), $coin, $subscription->interval_label() );
 	}
 
 	/**

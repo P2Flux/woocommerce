@@ -183,6 +183,34 @@ class P2Flux_WC_Auth_History {
 	}
 
 	/**
+	 * Add facts to one record (a Tron authorization's first transaction, say). Never its id, its
+	 * capability or its status: those change only through activate() and mark().
+	 *
+	 * @param WC_Subscription|WC_Order $subscription Subscription.
+	 * @param string                   $auth_id      Subscription id.
+	 * @param array<string,mixed>      $fields       Fields to set.
+	 * @return bool Whether the record exists.
+	 */
+	public static function annotate( $subscription, $auth_id, array $fields ) {
+		unset( $fields['id'], $fields['cap'], $fields['status'] );
+		$items = self::all( $subscription );
+		$id    = strtolower( (string) $auth_id );
+		$found = false;
+		foreach ( $items as $index => $item ) {
+			if ( strtolower( $item['id'] ) === $id ) {
+				$items[ $index ] = array_merge( $item, $fields );
+				$found           = true;
+			}
+		}
+		if ( $found ) {
+			$subscription->update_meta_data( self::META, wp_json_encode( array( 'v' => 1, 'items' => $items ) ) );
+			$subscription->save();
+		}
+
+		return $found;
+	}
+
+	/**
 	 * Remember a setup the customer has not signed yet.
 	 *
 	 * Deliberately not part of the history: nothing is authorized until the customer signs, and a

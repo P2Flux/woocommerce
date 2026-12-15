@@ -38,6 +38,13 @@ class P2Flux_WC_Renewal {
 	const DUNNING_DELAY    = DAY_IN_SECONDS;
 	const RECONCILE_DELAY  = 300;
 
+	/** Tron: renewals held back by the network fee (or a paused relayer) are tried hourly for a day, then a person decides. */
+	const MAX_FEE_WAIT   = 24;
+	const FEE_WAIT_DELAY = HOUR_IN_SECONDS;
+
+	/** Tron answers that mean "not now, and nothing the customer can fix": the network fee, a paused relayer. */
+	const TRON_WAIT_CODES = array( 'NETWORK_FEE_HIGH', 'NETWORK_FEE_ABOVE_SIGNED_MAX', 'TOKEN_FEE_ENABLED', 'RELAYER_NOT_READY', 'RATE_LIMITED' );
+
 	/**
 	 * Decide what one charge result means.
 	 *
@@ -62,6 +69,41 @@ class P2Flux_WC_Renewal {
 		$count = static function ( $kind ) use ( $attempts ) {
 			return isset( $attempts[ $kind ] ) ? (int) $attempts[ $kind ] : 0;
 		};
+		$tron = isset( $result->network ) && 'tron' === $result->network;
+		$coin = $tron ? 'USDT' : 'USDC';
+
+		/*
+		 * Tron's network fee is paid out of the renewal, up to the maximum the customer signed. When the
+		 * energy costs more than that right now - or P2Flux's relayer is paused or out of energy - nothing
+		 * was sent and nothing is wrong with the customer's wallet. Signing again would sign the same
+		 * maximum, so NETWORK_FEE_ABOVE_SIGNED_MAX waits too. Hourly for a day, without a customer email;
+		 * then the order fails and a person decides (the customer can still pay it by hand).
+		 */
+		if ( $tron && in_array( $status, self::TRON_WAIT_CODES, true ) ) {
+			if ( $count( 'fee_wait' ) >= self::MAX_FEE_WAIT ) {
+				return self::outcome(
+					array(
+						'outcome'      => 'failed',
+						'order_status' => 'failed',
+						'note'         => sprintf( 'P2Flux could not collect this USDT renewal on Tron for a day (%s): the network fee stayed above what the subscription allows, or P2Flux paused renewals. Nothing was charged. Retry it from the order, or ask the customer to pay it by hand.', $status ),
+						'admin'        => true,
+					)
+				);
+			}
+			$after = isset( $result->raw['retry_after'] ) && is_numeric( $result->raw['retry_after'] ) ? (int) $result->raw['retry_after'] : self::FEE_WAIT_DELAY;
+
+			return self::outcome(
+				array(
+					'outcome'  => 'pending',
+					'schedule' => 'recharge',
+					'delay'    => min( DAY_IN_SECONDS, max( 60, $after ) ),
+					'counter'  => 'fee_wait',
+					'note'     => in_array( $status, array( 'NETWORK_FEE_HIGH', 'NETWORK_FEE_ABOVE_SIGNED_MAX' ), true )
+						? 'The Tron network fee for this renewal is above the most the subscription allows right now. Nothing was charged; P2Flux tries again when it falls.'
+						: sprintf( 'P2Flux could not collect this USDT renewal right now (%s). Nothing was charged; retrying.', $status ),
+				)
+			);
+		}
 
 		if ( 'SUCCESS' === $action ) {
 			/*
@@ -131,7 +173,20 @@ class P2Flux_WC_Renewal {
 						'schedule'     => $tries < self::MAX_DUNNING ? 'recharge' : null,
 						'delay'        => self::DUNNING_DELAY,
 						'counter'      => 'dunning',
-						'note'         => 'The wallet does not hold enough USDC for this renewal. Retrying daily while the customer tops up.',
+						'note'         => sprintf( 'The wallet does not hold enough %s for this renewal. Retrying daily while the customer tops up.', $coin ),
+						'notify'       => true,
+					)
+				);
+			}
+
+			if ( 'INSUFFICIENT_ALLOWANCE' === $status && $tron ) {
+				// No hosted page restores a Tron approval: the customer subscribes again (or approves USDT again in their wallet).
+				return self::outcome(
+					array(
+						'outcome'      => 'failed',
+						'order_status' => 'failed',
+						'collection'   => P2Flux_WC_Collection::REAUTH_REQUIRED,
+						'note'         => 'The wallet’s USDT approval no longer covers this renewal (the amount plus the network fee). The customer must authorize again before the charge can be collected.',
 						'notify'       => true,
 					)
 				);

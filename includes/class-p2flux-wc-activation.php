@@ -62,12 +62,21 @@ class P2Flux_WC_Activation {
 
 				$client = P2Flux_WC_Client::for_environment( $pending['environment'] );
 
+				$tron = P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $pending );
+				// A capability of the other network is not this setup's, whatever it says.
+				if ( $tron !== ( 0 === strpos( (string) $capability, 'p2ts' ) ) ) {
+					return new WP_Error( 'SETUP_MISMATCH' );
+				}
+
 				try {
 					$status = $client->status( $capability );
 				} catch ( \Exception $e ) {
 					P2Flux_WC_Logger::log( 'could not read a returned subscription', array( 'order' => $order->get_id(), 'error' => $e->getMessage() ) );
 
 					return new WP_Error( 'INVALID_SUBSCRIPTION' );
+				}
+				if ( $tron ) {
+					$status['terms'] = self::tron_terms( $status, $capability );
 				}
 
 				$mismatch = self::terms_mismatch( $status, $pending );
@@ -86,13 +95,11 @@ class P2Flux_WC_Activation {
 
 				$terms = $status['terms'];
 
-				P2Flux_WC_Auth_History::activate(
-					$fresh,
-					array(
+				$record = array(
 						'id'          => (string) $status['subscription_id'],
 						'cap'         => $sealed,
 						'environment' => $pending['environment'],
-						'recipient'   => strtolower( (string) $terms['recipient'] ),
+						'recipient'   => P2Flux_WC_Networks::normalize( $terms['recipient'] ),
 						'units'       => (int) $terms['amount_units'],
 						'period'      => (int) $terms['period'],
 						'start'       => (int) $terms['start'],
@@ -102,9 +109,15 @@ class P2Flux_WC_Activation {
 						'allowance'   => isset( $pending['allowance'] ) ? (string) $pending['allowance'] : 'unlimited',
 						// Fixed by the signature: renewals and refunds of this authorization stay on it.
 						'contract_version' => P2Flux_WC_Client::stored_version( $pending ),
-					),
-					isset( $pending['replaces_auth_id'] ) ? $pending['replaces_auth_id'] : null
 				);
+				if ( $tron ) {
+					// Renewed on Tron for its whole life; the most a renewal's network fee may add, as signed.
+					$record['network'] = P2Flux_WC_Networks::TRON;
+					if ( isset( $terms['max_fee_units'] ) ) {
+						$record['max_fee_units'] = (int) $terms['max_fee_units'];
+					}
+				}
+				P2Flux_WC_Auth_History::activate( $fresh, $record, isset( $pending['replaces_auth_id'] ) ? $pending['replaces_auth_id'] : null );
 
 				// What renewals are checked against from now on.
 				$fresh->update_meta_data( '_p2flux_units', (int) $terms['amount_units'] );
@@ -142,13 +155,14 @@ class P2Flux_WC_Activation {
 		$terms = $status['terms'];
 
 		// The salt is the exact one: price and period can coincide between two setups, this cannot.
-		if ( isset( $pending['salt'] ) && '' !== $pending['salt'] && (string) $terms['salt'] !== (string) $pending['salt'] ) {
+		if ( isset( $pending['salt'] ) && '' !== $pending['salt'] && strtolower( (string) $terms['salt'] ) !== strtolower( (string) $pending['salt'] ) ) {
 			return 'SETUP_MISMATCH';
 		}
 		if ( (int) $terms['amount_units'] !== (int) $pending['units'] ) {
 			return 'AMOUNT_MISMATCH';
 		}
-		if ( strtolower( (string) $terms['recipient'] ) !== strtolower( (string) $pending['recipient'] ) ) {
+		// A Tron address is compared exactly: base58 is case-sensitive.
+		if ( ! P2Flux_WC_Networks::same_address( $terms['recipient'], $pending['recipient'] ) ) {
 			return 'RECIPIENT_MISMATCH';
 		}
 		if ( (int) $terms['period'] !== (int) $pending['period'] ) {
@@ -156,6 +170,36 @@ class P2Flux_WC_Activation {
 		}
 
 		return null;
+	}
+
+	/**
+	 * A Tron subscription's terms, in the shape Base's status gives them.
+	 *
+	 * Tron's status has no `terms`: the salt, amount, period, start and end are inside the capability,
+	 * which the API signed and has just accepted as its own (the status call); the payout wallet is the
+	 * one the API read for it. Missing parts make the terms incomplete, and terms_mismatch() refuses them.
+	 *
+	 * @param array  $status     Tron status.
+	 * @param string $capability The p2ts1 capability.
+	 * @return array<string,mixed>
+	 */
+	private static function tron_terms( array $status, $capability ) {
+		$parts   = explode( '.', (string) $capability );
+		$json    = isset( $parts[2] ) ? base64_decode( strtr( $parts[2], '-_', '+/' ), true ) : false;
+		$payload = is_string( $json ) ? json_decode( $json, true ) : null;
+		if ( ! is_array( $payload ) || ! isset( $payload['salt'], $payload['amount'], $payload['period'], $payload['start'] ) || ! is_string( $status['recipient'] ?? null ) ) {
+			return array();
+		}
+
+		return array(
+			'salt'          => strtolower( (string) $payload['salt'] ),
+			'amount_units'  => (string) $payload['amount'],
+			'recipient'     => (string) $status['recipient'],
+			'period'        => (int) $payload['period'],
+			'start'         => (int) $payload['start'],
+			'end'           => isset( $payload['end'] ) ? (int) $payload['end'] : 0,
+			'max_fee_units' => isset( $payload['max_gas'] ) ? (int) $payload['max_gas'] : null,
+		);
 	}
 
 	/**

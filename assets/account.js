@@ -60,6 +60,18 @@
 
 					popup.location = config.checkout + '/#/' + path + '/' + encodeURIComponent( response.data.token );
 
+					// Tron's wallet window tells this page nothing: the store learns from P2Flux's server, and
+					// this page shows it once the window is closed.
+					if ( config.tron ) {
+						say( config.i18n.tronWait );
+						var closed = window.setInterval( function () {
+							if ( popup.closed ) {
+								window.clearInterval( closed );
+								window.location.reload();
+							}
+						}, 1000 );
+					}
+
 					window.addEventListener( 'message', function ( event ) {
 						if ( event.origin !== origin || event.source !== popup ) {
 							return;
@@ -147,6 +159,24 @@
 			window.location.reload();
 		} );
 	} );
+
+	var stop = document.getElementById( 'p2flux-stop' );
+	if ( stop ) {
+		stop.addEventListener( 'click', function () {
+			if ( ! window.confirm( config.i18n.confirmStop ) ) {
+				return;
+			}
+			stop.disabled = true;
+			post( config.ajax.revoked, {} )
+				.then( function () {
+					window.location.reload();
+				} )
+				.catch( function () {
+					stop.disabled = false;
+					say( config.i18n.failed );
+				} );
+		} );
+	}
 
 	var retry = document.getElementById( 'p2flux-retry' );
 	if ( retry ) {

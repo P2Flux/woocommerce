@@ -172,7 +172,7 @@ class P2Flux_WC_Native_Admin {
 		// Authorization history: ids and statuses, never the ciphertext.
 		echo '<div class="p2flux-box p2flux-admin__card"><h3 class="p2flux-admin__h3">' . esc_html__( 'Authorization history', 'p2flux-for-woocommerce' ) . '</h3><ul class="p2flux-admin__history">';
 		foreach ( P2Flux_WC_Auth_History::all( $subscription ) as $record ) {
-			echo '<li>' . self::pill( 'revoked' === $record['status'] ? 'revoked' : ( 'active' === $record['status'] ? 'active' : 'muted' ), $record['status'] . ( ! empty( $record['reason'] ) ? ' · ' . $record['reason'] : '' ) ) . ' <code>' . esc_html( $record['id'] ) . '</code> <span class="p2flux-box__note">' . esc_html( P2Flux_WC_Money::display( (int) $record['units'] ) ) . ' USDC / ' . (int) $record['period'] . 's</span></li>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- the helper escapes.
+			echo '<li>' . self::pill( 'revoked' === $record['status'] ? 'revoked' : ( 'active' === $record['status'] ? 'active' : 'muted' ), $record['status'] . ( ! empty( $record['reason'] ) ? ' · ' . $record['reason'] : '' ) ) . ' <code>' . esc_html( $record['id'] ) . '</code> <span class="p2flux-box__note">' . esc_html( P2Flux_WC_Money::display( (int) $record['units'] ) . ' ' . P2Flux_WC_Networks::coin( P2Flux_WC_Networks::of_record( $record ) ) ) . ' / ' . (int) $record['period'] . 's</span></li>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- the helper escapes.
 		}
 		echo '</ul></div>';
 
@@ -188,7 +188,7 @@ class P2Flux_WC_Native_Admin {
 			echo '<td>' . esc_html( (string) $order->get_meta( P2Flux_WC_Native_Scheduler::CYCLE_META ) ) . '</td>';
 			echo '<td>' . esc_html( wc_get_order_status_name( $order->get_status() ) ) . ( $order->get_meta( '_p2flux_reconciling' ) ? ' · ' . esc_html__( 'reconciling', 'p2flux-for-woocommerce' ) : '' ) . '</td>';
 			echo '<td>' . esc_html( (string) $order->get_meta( '_p2flux_period_index' ) ) . '</td>';
-			echo '<td>' . ( '' !== $hash ? '<a href="' . esc_url( P2Flux_WC_Client::explorer_url( (string) $subscription->get( 'env' ) ) . '/tx/' . $hash ) . '" target="_blank" rel="noopener noreferrer"><code>' . esc_html( substr( $hash, 0, 14 ) . '…' ) . '</code></a>' : '—' ) . '</td></tr>';
+			echo '<td>' . ( '' !== $hash ? '<a href="' . esc_url( P2Flux_WC_Networks::tx_url( (string) $subscription->get_meta( P2Flux_WC_Networks::PAID_META ) === P2Flux_WC_Networks::TRON ? P2Flux_WC_Networks::TRON : P2Flux_WC_Networks::BASE, (string) $subscription->get( 'env' ), $hash ) ) . '" target="_blank" rel="noopener noreferrer"><code>' . esc_html( substr( $hash, 0, 14 ) . '…' ) . '</code></a>' : '—' ) . '</td></tr>';
 		}
 		echo '</tbody></table></div>';
 

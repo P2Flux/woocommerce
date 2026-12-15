@@ -94,6 +94,15 @@ class P2Flux_WC_Webhook {
 	 */
 	public static function create_setup( $client, array $terms, $order ) {
 		$extras = self::setup_extras( $order );
+		if ( P2Flux_WC_Networks::is_tron_address( $terms['recipient'] ?? null ) ) {
+			/* Tron: the webhook is the only way the subscription reaches this store, so there is no setup
+			 * without it (the gateway checked it can be had), and no way back (`return_url` is Base-only). */
+			if ( empty( $extras['notify_url'] ) ) {
+				throw new \RuntimeException( 'a Tron subscription needs the webhook' );
+			}
+
+			return $client->createSubscription( $terms + array( 'notify_url' => $extras['notify_url'] ) );
+		}
 		if ( $extras ) {
 			try {
 				return $client->createSubscription( $terms + $extras );
@@ -103,6 +112,24 @@ class P2Flux_WC_Webhook {
 		}
 
 		return $client->createSubscription( $terms );
+	}
+
+	/**
+	 * What a Tron setup adds to the pending record: its network, the most a renewal's network fee may
+	 * add (the buyer approves amount plus this), and how long it can be offered. A Tron setup's start is
+	 * fixed when the buyer signs, so it can be offered until its token expires.
+	 *
+	 * @param array $setup The API's answer to createSubscription.
+	 * @return array<string,mixed>
+	 */
+	public static function tron_setup_fields( array $setup ) {
+		$expires = isset( $setup['expires_at'] ) ? (int) $setup['expires_at'] : time() + HOUR_IN_SECONDS;
+		$max     = isset( $setup['max_gas_reimbursement'] ) ? P2Flux_WC_Money::to_scaled( (string) $setup['max_gas_reimbursement'] ) : null;
+
+		return array(
+			'network'     => P2Flux_WC_Networks::TRON,
+			'reuse_until' => $expires - self::MARGIN,
+		) + ( null !== $max ? array( 'max_fee_units' => (int) $max ) : array() );
 	}
 
 	/**
@@ -170,6 +197,10 @@ class P2Flux_WC_Webhook {
 		}
 
 		$data = is_array( $event ) && isset( $event['data'] ) && is_array( $event['data'] ) ? $event['data'] : array();
+		// Tron also tells the store about each charge; its first one is the period the buyer paid when signing.
+		if ( is_array( $event ) && 'subscription.charged' === ( $event['type'] ?? '' ) && 'tron' === ( $data['network'] ?? '' ) ) {
+			self::answer( self::tron_charged( $subscription, $data ) );
+		}
 		if ( ! is_array( $event ) || 'subscription.created' !== ( $event['type'] ?? '' ) || ! is_string( $data['subscription'] ?? null ) ) {
 			self::answer( 200 );
 		}
@@ -259,6 +290,70 @@ class P2Flux_WC_Webhook {
 				// Another request is charging; if it dies before deciding, this retry still collects.
 				P2Flux_WC_Jobs::schedule( 'recharge', $order->get_id(), 60 );
 			}
+		}
+
+		return 200;
+	}
+
+	/**
+	 * A Tron `subscription.charged` event: keep the transaction, and settle an order waiting on it.
+	 *
+	 * The event is signed by P2Flux, but it is still only a pointer: nothing is paid from it. The charger
+	 * settles a Tron period from the subscription's status on chain; this only names the transaction
+	 * and wakes whoever waits. The HTTP status to answer.
+	 *
+	 * @param object $subscription The subscription the webhook address names.
+	 * @param array  $data         The event's data.
+	 * @return int
+	 */
+	public static function tron_charged( $subscription, array $data ) {
+		$auth_id = is_string( $data['subscription_id'] ?? null ) ? strtolower( $data['subscription_id'] ) : '';
+		$period  = isset( $data['period_index'] ) && is_int( $data['period_index'] ) ? $data['period_index'] : -1;
+		$tx      = P2Flux_WC_Networks::tx_id( P2Flux_WC_Networks::TRON, (string) ( $data['tx_id'] ?? '' ) );
+		$record  = '' !== $auth_id ? P2Flux_WC_Auth_History::get( $subscription, $auth_id ) : null;
+		if ( ! $record ) {
+			// `subscription.created` comes first; until it is stored, ask P2Flux to send this again.
+			return P2Flux_WC_Auth_History::pending( $subscription ) ? 503 : 200;
+		}
+		if ( $period < 0 || '' === $tx ) {
+			return 200;
+		}
+		if ( 0 === $period && empty( $record['first_tx'] ) ) {
+			P2Flux_WC_Auth_History::annotate( $subscription, $auth_id, array( 'first_tx' => $tx ) );
+		}
+
+		$row      = P2Flux_WC_Periods::get( $auth_id, $period );
+		$order_id = $row ? (int) $row['order_id'] : ( 0 === $period && ! empty( $record['activated_order'] ) ? (int) $record['activated_order'] : 0 );
+		$order    = $order_id ? wc_get_order( $order_id ) : null;
+		if ( ! $order ) {
+			return 200;
+		}
+		if ( $order->is_paid() ) {
+			// Paid from the chain's status before the transaction was known: name it now.
+			if ( '' === (string) $order->get_meta( '_p2flux_tx_hash' ) && (int) $order->get_meta( '_p2flux_period_index' ) === $period
+				&& strtolower( (string) $order->get_meta( '_p2flux_auth_id' ) ) === $auth_id ) {
+				$order->update_meta_data( '_p2flux_tx_hash', '0x' . $tx );
+				$order->update_meta_data( P2Flux_WC_Networks::TX_ID_META, $tx );
+				$order->add_order_note(
+					sprintf(
+						/* translators: 1: transaction URL. */
+						__( 'P2Flux: transaction of this billing period: %s', 'p2flux-for-woocommerce' ),
+						P2Flux_WC_Networks::tx_url( P2Flux_WC_Networks::TRON, (string) ( $record['environment'] ?? '' ), $tx )
+					)
+				);
+				$order->save();
+				if ( $row ) {
+					P2Flux_WC_Periods::set_state( $auth_id, $period, P2Flux_WC_Periods::SETTLED, array( 'tx_hash' => '0x' . $tx ) );
+				}
+			}
+
+			return 200;
+		}
+		// Waiting on this period: settle it now rather than at the next scheduled look.
+		if ( $order->get_meta( '_p2flux_reconciling' ) ) {
+			P2Flux_WC_Jobs::schedule( 'reconcile', $order->get_id(), 0 );
+		} elseif ( 0 === $period ) {
+			P2Flux_WC_Jobs::schedule( 'recharge', $order->get_id(), 0 );
 		}
 
 		return 200;

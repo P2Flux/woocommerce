@@ -52,6 +52,9 @@ class P2Flux_WC_Account {
 
 		$collection = P2Flux_WC_Collection::get( $subscription );
 		$status     = $subscription->get_status();
+		// A USDT subscription on Tron: no hosted page restores or revokes its approval, so the controls differ.
+		$tron       = P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $authorization );
+		$coin       = $tron ? 'USDT' : 'USDC';
 
 		wp_enqueue_script( 'p2flux-wc-account', plugins_url( 'assets/account.js', P2FLUX_WC_FILE ), array(), P2FLUX_WC_VERSION, true );
 		wp_add_inline_script(
@@ -59,6 +62,7 @@ class P2Flux_WC_Account {
 			'window.p2fluxWcAccount = ' . wp_json_encode(
 				array(
 					'subscription' => P2Flux_WC_Subscriptions::ref( $subscription ),
+					'tron'         => $tron,
 					'nonce'        => wp_create_nonce( 'p2flux_wc_account' ),
 					'checkout'     => P2Flux_WC_Client::checkout_url( isset( $authorization['environment'] ) ? $authorization['environment'] : P2Flux_WC_Client::current_environment() ),
 					'ajax'         => array(
@@ -77,6 +81,8 @@ class P2Flux_WC_Account {
 						'retrying' => __( 'Trying the payment again…', 'p2flux-for-woocommerce' ),
 						'revoked'  => __( 'Authorization revoked. This store can no longer collect from your wallet.', 'p2flux-for-woocommerce' ),
 						'failed'   => __( 'That did not work. Please try again.', 'p2flux-for-woocommerce' ),
+						'tronWait' => __( 'Finish in the wallet window. This page updates when you close it.', 'p2flux-for-woocommerce' ),
+						'confirmStop' => __( 'Stop this subscription? This store will not collect from your wallet again.', 'p2flux-for-woocommerce' ),
 					),
 				)
 			) . ';',
@@ -99,7 +105,10 @@ class P2Flux_WC_Account {
 		echo '<section class="p2flux-account"><div class="p2flux-card">';
 		echo '<div class="p2flux-card__head"><h2>' . esc_html__( 'Wallet authorization', 'p2flux-for-woocommerce' ) . '</h2>' . self::badge( $badge[0], $badge[1] ) . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- the helper escapes.
 
-		if ( P2Flux_WC_Collection::DUNNING === $collection['state'] ) {
+		if ( P2Flux_WC_Collection::DUNNING === $collection['state'] && $tron ) {
+			echo '<p class="p2flux-note">' . esc_html__( 'A payment could not be collected. If you have topped up your wallet with USDT, you can try it again now.', 'p2flux-for-woocommerce' ) . '</p>';
+			echo '<div class="p2flux-actions"><button type="button" class="button p2flux-btn p2flux-btn--quiet" id="p2flux-retry">' . esc_html__( 'Try the payment again', 'p2flux-for-woocommerce' ) . '</button></div>';
+		} elseif ( P2Flux_WC_Collection::DUNNING === $collection['state'] ) {
 			echo '<p class="p2flux-note">' . esc_html__( 'A payment could not be collected. If you have topped up your wallet or restored the approval, you can try it again now.', 'p2flux-for-woocommerce' ) . '</p>';
 			echo '<div class="p2flux-actions"><button type="button" class="button p2flux-btn" id="p2flux-restore">' . esc_html__( 'Restore USDC approval', 'p2flux-for-woocommerce' ) . '</button>';
 			echo '<button type="button" class="button p2flux-btn p2flux-btn--quiet" id="p2flux-retry">' . esc_html__( 'Try the payment again', 'p2flux-for-woocommerce' ) . '</button></div>';
@@ -111,9 +120,10 @@ class P2Flux_WC_Account {
 			$units = P2Flux_WC_Money::to_units( $subscription->get_total(), '' !== (string) $subscription->get_meta( '_p2flux_rate' ) ? (string) $subscription->get_meta( '_p2flux_rate' ) : '1' );
 			echo '<p class="p2flux-note">' . esc_html(
 				sprintf(
-					/* translators: %s: amount in USDC. */
-					__( 'The terms of this subscription have changed, and your wallet has only authorized the old ones. To continue, authorize the new amount of %s USDC per period. Nothing is collected until you do.', 'p2flux-for-woocommerce' ),
-					null !== $units ? P2Flux_WC_Money::display( $units ) : $subscription->get_total()
+					/* translators: 1: amount, 2: coin (USDC or USDT). */
+					__( 'The terms of this subscription have changed, and your wallet has only authorized the old ones. To continue, authorize the new amount of %1$s %2$s per period. Nothing is collected until you do.', 'p2flux-for-woocommerce' ),
+					null !== $units ? P2Flux_WC_Money::display( $units ) : $subscription->get_total(),
+					$coin
 				)
 			) . '</p>';
 			echo '<div class="p2flux-actions"><button type="button" class="button p2flux-btn" id="p2flux-reauth">' . esc_html__( 'Re-authorize', 'p2flux-for-woocommerce' ) . '</button></div>';
@@ -125,7 +135,15 @@ class P2Flux_WC_Account {
 			echo '<p class="p2flux-note">' . esc_html__( 'Revoking ends this store’s permission to collect future payments from your wallet. It does not refund the period you have already paid for.', 'p2flux-for-woocommerce' ) . '</p>';
 		}
 
-		echo '<div class="p2flux-actions"><button type="button" class="button p2flux-btn p2flux-btn--danger" id="p2flux-revoke">' . esc_html__( 'Revoke wallet authorization', 'p2flux-for-woocommerce' ) . '</button></div>';
+		if ( $tron ) {
+			// Tron has no hosted page to revoke from: the store stops collecting, and the wallet's approval is the customer's to remove.
+			echo '<p class="p2flux-note">' . esc_html__( 'Your wallet keeps its USDT approval for the P2Flux recurring contract until you remove it in your wallet. Once stopped, this store does not collect again either way.', 'p2flux-for-woocommerce' ) . '</p>';
+			if ( ! $ended ) {
+				echo '<div class="p2flux-actions"><button type="button" class="button p2flux-btn p2flux-btn--danger" id="p2flux-stop">' . esc_html__( 'Stop this subscription', 'p2flux-for-woocommerce' ) . '</button></div>';
+			}
+		} else {
+			echo '<div class="p2flux-actions"><button type="button" class="button p2flux-btn p2flux-btn--danger" id="p2flux-revoke">' . esc_html__( 'Revoke wallet authorization', 'p2flux-for-woocommerce' ) . '</button></div>';
+		}
 		echo '<p class="p2flux-status" id="p2flux-account-status" role="status" aria-live="polite"></p>';
 		echo '</div></section>';
 	}
@@ -191,7 +209,7 @@ class P2Flux_WC_Account {
 		$authorization = P2Flux_WC_Auth_History::active( $subscription );
 		$capability    = $authorization ? P2Flux_WC_Auth_History::capability( $subscription, $authorization['id'] ) : null;
 
-		if ( null === $capability ) {
+		if ( null === $capability || P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $authorization ) ) {
 			wp_send_json_error( array( 'message' => __( 'This subscription has no authorization to restore.', 'p2flux-for-woocommerce' ) ), 400 );
 		}
 
@@ -240,22 +258,37 @@ class P2Flux_WC_Account {
 		}
 
 		$environment = (string) $subscription->get_meta( '_p2flux_env' );
-		$recipient   = strtolower( (string) $subscription->get_meta( '_p2flux_recipient' ) );
+		$recipient   = P2Flux_WC_Networks::normalize( $subscription->get_meta( '_p2flux_recipient' ) );
 		if ( '' === $environment || '' === $recipient ) {
 			$environment = $active['environment'];
-			$recipient   = strtolower( (string) $active['recipient'] );
+			$recipient   = P2Flux_WC_Networks::normalize( $active['recipient'] );
+		}
+		$tron    = P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $active );
+		$renewal = (int) $collection['renewal_order_id'] ? wc_get_order( (int) $collection['renewal_order_id'] ) : null;
+		if ( $tron ) {
+			/* On Tron the new authorization's first period is paid when it is signed, and the store hears of it
+			 * only through the webhook - so it needs the outstanding renewal order that payment settles. */
+			$problem = $renewal ? P2Flux_WC_Gateway::tron_subscription_problem( $renewal, $units, $period, $environment ) : new WP_Error( 'p2flux_tron_reauth', __( 'This subscription can be authorized again when a renewal is due. Please contact the store.', 'p2flux-for-woocommerce' ) );
+			if ( null !== $problem ) {
+				wp_send_json_error( array( 'message' => $problem->get_error_message() ), 400 );
+			}
 		}
 
 		// A setup already waiting for exactly these terms is reused: a second click is not a second setup.
 		$pending = P2Flux_WC_Auth_History::pending( $subscription );
 		if ( $pending && 'reauth' === $pending['purpose'] && (int) $pending['units'] === $units && (int) $pending['period'] === $period
+			&& P2Flux_WC_Networks::of_record( $pending ) === P2Flux_WC_Networks::of_record( $active )
 			&& strtolower( (string) $pending['replaces_auth_id'] ) === strtolower( (string) $active['id'] ) && P2Flux_WC_Auth_History::reusable( $pending, MINUTE_IN_SECONDS ) ) {
 			wp_send_json_success( array( 'token' => (string) $pending['setup_token'] ) );
 		}
 
 		try {
 			$settings = get_option( 'woocommerce_p2flux_settings', array() );
-			$reauth_terms = array(
+			$reauth_terms = $tron ? array(
+				'recipient' => $recipient,
+				'amount'    => P2Flux_WC_Money::format( $units ),
+				'period'    => $period,
+			) : array(
 					'recipient' => $recipient,
 					'amount'    => P2Flux_WC_Money::format( $units ),
 					'period'    => $period,
@@ -264,7 +297,6 @@ class P2Flux_WC_Account {
 					'allowance' => P2Flux_WC_Money::allowance_term( isset( $active['allowance'] ) ? (string) $active['allowance'] : ( isset( $settings['allowance'] ) ? (string) $settings['allowance'] : 'unlimited' ) ),
 				// A new signature is a new subscription: it moves to the current contracts.
 				) + P2Flux_WC_Client::setup_version_term( $units );
-			$renewal      = (int) $collection['renewal_order_id'] ? wc_get_order( (int) $collection['renewal_order_id'] ) : null;
 			// With the outstanding renewal order to hang it on, the store is told of the signature by P2Flux's server
 			// too (a customer who signs on their phone); without one, the window's own hand-off as before.
 			$setup        = $renewal
@@ -275,9 +307,7 @@ class P2Flux_WC_Account {
 			wp_send_json_error( array( 'message' => __( 'P2Flux could not be reached. Please try again shortly.', 'p2flux-for-woocommerce' ) ), 502 );
 		}
 
-		P2Flux_WC_Auth_History::set_pending(
-			$subscription,
-			array(
+		$record = array(
 				'purpose'          => 'reauth',
 				'setup_token'      => (string) $setup['setup_token'],
 				'salt'             => isset( $setup['salt'] ) ? (string) $setup['salt'] : '',
@@ -291,8 +321,11 @@ class P2Flux_WC_Account {
 				'replaces_auth_id' => (string) $active['id'],
 				'allowance'        => isset( $active['allowance'] ) ? (string) $active['allowance'] : 'unlimited',
 				'contract_version' => P2Flux_WC_Client::version_of( $setup ),
-			)
 		);
+		if ( $tron ) {
+			$record = array_merge( $record, P2Flux_WC_Webhook::tron_setup_fields( $setup ) );
+		}
+		P2Flux_WC_Auth_History::set_pending( $subscription, $record );
 
 		wp_send_json_success( array( 'token' => (string) $setup['setup_token'] ) );
 	}
@@ -381,7 +414,7 @@ class P2Flux_WC_Account {
 		$authorization = P2Flux_WC_Auth_History::active( $subscription );
 		$capability    = $authorization ? P2Flux_WC_Auth_History::capability( $subscription, $authorization['id'] ) : null;
 
-		if ( null === $capability ) {
+		if ( null === $capability || P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $authorization ) ) {
 			wp_send_json_error( array( 'message' => __( 'This subscription has no authorization to revoke.', 'p2flux-for-woocommerce' ) ), 400 );
 		}
 
@@ -420,6 +453,12 @@ class P2Flux_WC_Account {
 
 		P2Flux_WC_Collection::set( $subscription, P2Flux_WC_Collection::CANCELLED, array( 'reason' => $on_chain ? 'revoked' : 'cancelled' ) );
 		P2Flux_WC_Jobs::unschedule_subscription( $subscription );
+
+		$tron_stop = $authorization && P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $authorization );
+		if ( $tron_stop && ! $on_chain ) {
+			// The customer stopped it here; the authorization is kept on record (not revoked on chain), and never charged again.
+			P2Flux_WC_Auth_History::mark( $subscription, $authorization['id'], P2Flux_WC_Auth_History::EXPIRED, 'customer stopped' );
+		}
 
 		if ( $on_chain && '' !== $hash && preg_match( '/^0x[0-9a-fA-F]{64}$/', $hash ) ) {
 			$subscription->update_meta_data( '_p2flux_revoked_tx', $hash );

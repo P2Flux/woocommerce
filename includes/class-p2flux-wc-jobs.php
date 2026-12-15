@@ -263,6 +263,11 @@ class P2Flux_WC_Jobs {
 		$client   = P2Flux_WC_Client::for_environment( isset( $record['environment'] ) ? $record['environment'] : P2Flux_WC_Client::current_environment() );
 		$hint     = P2Flux_WC_Charger::hint_for( $order, $period );
 
+		if ( P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $record ) ) {
+			self::reconcile_tron( $order, $subscription, $record, $period, $client, $capability, $attempts );
+			return;
+		}
+
 		try {
 			$found = $client->recoverCharge( $capability, $period, $hint );
 		} catch ( \Exception $e ) {
@@ -312,6 +317,63 @@ class P2Flux_WC_Jobs {
 	}
 
 	/**
+	 * Reconcile a Tron period. Tron has no settlement search: the subscription's status on chain says
+	 * whether the period was collected, and the transaction is the one the charge named (or the webhook
+	 * reported). A period the chain shows uncollected after a while was not collected - the charge
+	 * failed on chain - and is handed back to the charger: the contract collects a period at most once,
+	 * so a second attempt can never take it twice.
+	 *
+	 * @param WC_Order $order        Order.
+	 * @param object   $subscription Subscription.
+	 * @param array    $record       Authorization record.
+	 * @param int      $period       Period index.
+	 * @param object   $client       Client.
+	 * @param string   $capability   Decrypted capability.
+	 * @param int      $attempts     Reconcile attempts so far, this one included.
+	 * @return void
+	 */
+	private static function reconcile_tron( $order, $subscription, array $record, $period, $client, $capability, $attempts ) {
+		$order_id = $order->get_id();
+		try {
+			$status = $client->status( $capability );
+		} catch ( \Exception $e ) {
+			P2Flux_WC_Logger::log( 'tron status unavailable', array( 'order' => $order_id, 'error' => $e->getMessage() ) );
+			if ( $attempts < self::MAX_RECONCILE ) {
+				self::schedule( 'reconcile', $order_id, self::backoff( $attempts ) );
+			} else {
+				self::needs_attention( $order, __( 'P2Flux: this USDT billing period could not be checked on Tron. Use the P2Flux box on this order to try again.', 'p2flux-for-woocommerce' ) );
+			}
+			return;
+		}
+
+		$auth_id = (string) $record['id'];
+		if ( isset( $status['last_charged_period'] ) && (int) $status['last_charged_period'] >= (int) $period ) {
+			$row = P2Flux_WC_Periods::get( $auth_id, $period );
+			$tx  = $row && ! empty( $row['tx_hash'] ) ? (string) $row['tx_hash'] : ( 0 === (int) $period && ! empty( $record['first_tx'] ) ? '0x' . $record['first_tx'] : '' );
+			P2Flux_WC_Periods::set_state( $auth_id, $period, P2Flux_WC_Periods::SETTLED, '' !== $tx ? array( 'tx_hash' => $tx ) : array() );
+			P2Flux_WC_Charger::mark_paid( $order, $record, $period, $tx, null );
+			P2Flux_WC_Collection::set( $subscription, P2Flux_WC_Collection::NORMAL, array( 'renewal_order_id' => 0 ) );
+			return;
+		}
+
+		// A charge that is still settling is minutes on Tron; three looks is well past that.
+		if ( (int) $period > 0 && $attempts >= 3 ) {
+			P2Flux_WC_Periods::set_state( $auth_id, $period, P2Flux_WC_Periods::CLAIMED );
+			$order->delete_meta_data( '_p2flux_reconciling' );
+			$order->add_order_note( __( 'P2Flux: the USDT charge for this billing period did not complete on Tron. Nothing was collected; the renewal is tried again.', 'p2flux-for-woocommerce' ) );
+			$order->save();
+			P2Flux_WC_Collection::reset( $subscription, 'reconcile' );
+			self::schedule( 'recharge', $order_id, P2Flux_WC_Renewal::CONFIRMING_DELAY );
+			return;
+		}
+		if ( $attempts < self::MAX_RECONCILE ) {
+			self::schedule( 'reconcile', $order_id, self::backoff( $attempts ) );
+		} else {
+			self::needs_attention( $order, __( 'P2Flux: Tron does not show this billing period as paid. Please check the subscription before treating this order as paid.', 'p2flux-for-woocommerce' ) );
+		}
+	}
+
+	/**
 	 * Ask whether a one-time payment landed after all.
 	 *
 	 * @param int $order_id Order.
@@ -346,6 +408,9 @@ class P2Flux_WC_Jobs {
 				continue;
 			}
 
+			if ( ! empty( $found['found'] ) && empty( $found['valid'] ) ) {
+				P2Flux_WC_Payments::other_network( $order, $intent['intent'], $found );
+			}
 			if ( empty( $found['found'] ) || empty( $found['valid'] ) ) {
 				continue;
 			}
