@@ -36,6 +36,11 @@ class P2Flux_WC_Payments {
 	 * @return array<string,mixed>|WP_Error
 	 */
 	public static function ensure_intent( $order, array $context ) {
+		if ( P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $context ) ) {
+			// A Tron payment has one way to pay the network fee (TRX, or the energy P2Flux lends), and no Hinkal.
+			$context['mode']    = P2Flux_WC_Sponsorship::NATIVE;
+			$context['private'] = false;
+		}
 		if ( ! isset( $context['mode'] ) ) {
 			$active          = P2Flux_WC_Intents::active( $order );
 			$context['mode'] = $active ? P2Flux_WC_Intents::mode( $active ) : P2Flux_WC_Sponsorship::SPONSORED;
@@ -44,7 +49,9 @@ class P2Flux_WC_Payments {
 			$context['mode'] = P2Flux_WC_Sponsorship::NATIVE;
 		}
 		// Whether a native intent for this order offers "Pay privately with Hinkal": decided once per call.
-		$context['private'] = self::offers_private( $order, $context );
+		if ( ! isset( $context['private'] ) ) {
+			$context['private'] = self::offers_private( $order, $context );
+		}
 
 		$active = P2Flux_WC_Intents::active( $order );
 		if ( $active && self::describes( $active, $context ) ) {
@@ -113,8 +120,11 @@ class P2Flux_WC_Payments {
 	 * @return bool
 	 */
 	private static function describes( array $item, array $context ) {
+		// Network and second wallet as well: absent on both sides for a Base-only store, as in 1.4.0.
 		return (int) $item['units'] === (int) $context['units']
-			&& strtolower( $item['recipient'] ) === strtolower( $context['recipient'] )
+			&& P2Flux_WC_Networks::same_address( $item['recipient'], $context['recipient'] )
+			&& P2Flux_WC_Networks::of_record( $item ) === P2Flux_WC_Networks::of_record( $context )
+			&& (string) ( $item['tron_recipient'] ?? '' ) === (string) ( $context['tron_recipient'] ?? '' )
 			&& $item['environment'] === $context['environment']
 			&& P2Flux_WC_Intents::mode( $item ) === $context['mode']
 			&& ! empty( $item['private'] ) === self::private_for( $context, $context['mode'] )
@@ -156,11 +166,16 @@ class P2Flux_WC_Payments {
 		if ( null !== $merchant_ref ) {
 			$terms['merchant_ref'] = $merchant_ref;
 		}
+		$tron = P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $context );
+		if ( ! empty( $context['tron_recipient'] ) ) {
+			// One Base order the customer may pay on either network; it is paid once (the API decides which counts).
+			$terms['tron_recipient'] = $context['tron_recipient'];
+		}
 
 		try {
 			try {
-				// The mode field only when sponsored (native is the API's default).
-				$created = $client->createPayment( $terms + self::mode_terms( $context, $mode ) );
+				// The mode field only when sponsored (native is the API's default). Tron takes none of them.
+				$created = $client->createPayment( $terms + ( $tron ? array() : self::mode_terms( $context, $mode ) ) );
 			} catch ( \P2FluxWC\Vendor\P2Flux\P2FluxException $e ) {
 				if ( P2Flux_WC_Sponsorship::SPONSORED !== $mode
 					|| ( 0 !== strpos( $e->status, 'PAYMENT_TOKEN_GAS' ) && 'AMOUNT_OUT_OF_BOUNDS' !== $e->status ) ) {
@@ -188,7 +203,7 @@ class P2Flux_WC_Payments {
 			'intent'      => (string) $created['intent'],
 			'reference'   => isset( $created['reference'] ) ? (string) $created['reference'] : '',
 			'units'       => (int) $context['units'],
-			'recipient'   => strtolower( $context['recipient'] ),
+			'recipient'   => P2Flux_WC_Networks::normalize( $context['recipient'] ),
 			'environment' => $context['environment'],
 			'expires'     => isset( $created['expires_at'] ) ? (int) $created['expires_at'] : time() + HOUR_IN_SECONDS,
 			'mode'        => $mode,
@@ -196,11 +211,18 @@ class P2Flux_WC_Payments {
 			// What P2Flux made it on: a fallback to v1 (a deployment without v2) is recorded as v1.
 			'contract_version' => P2Flux_WC_Client::version_of( $created ),
 		);
+		// Only written when there is something to say: a Base-only store's records stay as they were.
+		if ( $tron ) {
+			$intent['network'] = P2Flux_WC_Networks::TRON;
+		}
+		if ( ! empty( $context['tron_recipient'] ) ) {
+			$intent['tron_recipient'] = (string) $context['tron_recipient'];
+		}
 
 		P2Flux_WC_Intents::add( $order, $intent );
 
 		$order->update_meta_data( '_p2flux_env', $context['environment'] );
-		$order->update_meta_data( '_p2flux_recipient', strtolower( $context['recipient'] ) );
+		$order->update_meta_data( '_p2flux_recipient', P2Flux_WC_Networks::normalize( $context['recipient'] ) );
 		$order->update_meta_data( '_p2flux_units', (int) $context['units'] );
 		$order->update_meta_data( '_p2flux_rate', (string) $context['rate'] );
 		$order->update_meta_data( '_p2flux_expires_at', (int) $intent['expires'] );
@@ -239,7 +261,7 @@ class P2Flux_WC_Payments {
 		$environment = (string) $order->get_meta( '_p2flux_env' );
 		$units       = (int) $order->get_meta( '_p2flux_units' );
 		$active      = P2Flux_WC_Intents::active( $order );
-		if ( ! $active || '' === $environment || ! $units ) {
+		if ( ! $active || '' === $environment || ! $units || P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $active ) ) {
 			return new WP_Error( 'p2flux_mode', __( 'This order cannot change how it is paid.', 'p2flux-for-woocommerce' ) );
 		}
 
@@ -274,7 +296,7 @@ class P2Flux_WC_Payments {
 				'environment' => $environment,
 				'rate'        => (string) $order->get_meta( '_p2flux_rate' ),
 				'mode'        => $mode,
-			)
+			) + ( ! empty( $active['tron_recipient'] ) ? array( 'tron_recipient' => (string) $active['tron_recipient'] ) : array() )
 		);
 		if ( is_wp_error( $intent ) ) {
 			return $intent;
@@ -382,6 +404,40 @@ class P2Flux_WC_Payments {
 	}
 
 	/**
+	 * A second payment on the other network of a dual order (a Base order that also takes USDT).
+	 *
+	 * P2Flux counts one payment per order and answers any other `PAYMENT_ALREADY_PROCESSED` /
+	 * `PAID_ON_OTHER_NETWORK`: real money in the merchant's wallet that pays nothing. Recorded for a
+	 * refund exactly like a second payment on the same network; anything else found-but-invalid is ignored.
+	 *
+	 * @param WC_Order $order  Order.
+	 * @param string   $intent Intent that was asked about.
+	 * @param array    $found  The recovery answer.
+	 * @return void
+	 */
+	public static function other_network( $order, $intent, array $found ) {
+		if ( 'PAID_ON_OTHER_NETWORK' !== ( $found['reason'] ?? '' ) || empty( $found['tx_hash'] ) ) {
+			return;
+		}
+		$fresh = wc_get_order( $order->get_id() );
+		if ( ! $fresh || ! $fresh->is_paid() ) {
+			// The order's own payment is not recorded yet; the next look records it first.
+			return;
+		}
+		$item  = P2Flux_WC_Intents::find( $fresh, $intent );
+		$other = P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_order( $fresh ) ? P2Flux_WC_Networks::BASE : P2Flux_WC_Networks::TRON;
+		self::settle(
+			$fresh,
+			$intent,
+			array(
+				'tx_hash' => (string) $found['tx_hash'],
+				'amount'  => $item ? P2Flux_WC_Money::display( (int) $item['units'] ) : '',
+				'network' => $other,
+			)
+		);
+	}
+
+	/**
 	 * Record a verified settlement against an order.
 	 *
 	 * A settlement can belong to an intent the order has moved past - the customer left the old
@@ -432,7 +488,10 @@ class P2Flux_WC_Payments {
 		$paid_amount = isset( $verdict['amount'] ) ? (string) $verdict['amount'] : '';
 		$paid_units  = '' !== $paid_amount ? P2Flux_WC_Money::to_scaled( $paid_amount ) : null;
 		$environment = (string) $order->get_meta( '_p2flux_env' );
-		$explorer    = P2Flux_WC_Client::explorer_url( $environment );
+		// The network that received it: a Tron intent, or a Base intent its customer paid on Tron.
+		$network     = self::network_of( $verdict );
+		$coin        = P2Flux_WC_Networks::coin( $network );
+		$tx_url      = P2Flux_WC_Networks::tx_url( $network, $environment, $hash );
 
 		$classification = null === $paid_units ? 'unknown' : P2Flux_WC_Intents::classify_settlement( $order, $intent, $paid_units );
 
@@ -458,10 +517,11 @@ class P2Flux_WC_Payments {
 			);
 			$order->add_order_note(
 				sprintf(
-					/* translators: 1: amount in USDC, 2: explorer URL. */
-					__( 'P2Flux: a payment of %1$s USDC arrived for an earlier version of this order and does NOT settle it. Review before fulfilling: %2$s', 'p2flux-for-woocommerce' ),
+					/* translators: 1: amount, 2: explorer URL, 3: coin (USDC or USDT). */
+					__( 'P2Flux: a payment of %1$s %3$s arrived for an earlier version of this order and does NOT settle it. Review before fulfilling: %2$s', 'p2flux-for-woocommerce' ),
 					$paid_amount,
-					$explorer . '/tx/' . $hash
+					$tx_url,
+					$coin
 				)
 			);
 			self::note_private( $order, $verdict );
@@ -486,11 +546,23 @@ class P2Flux_WC_Payments {
 		$order->update_meta_data( '_p2flux_settled_intent', $intent );
 		$order->update_meta_data( '_p2flux_contract_version', P2Flux_WC_Client::stored_version( P2Flux_WC_Intents::find( $order, $intent ) ) );
 		$order->update_meta_data( '_p2flux_paid_units', (int) $paid_units );
+		if ( P2Flux_WC_Networks::TRON === $network ) {
+			// Only for Tron: an order without it was paid on Base, as every order before 1.5.0.
+			$order->update_meta_data( P2Flux_WC_Networks::PAID_META, P2Flux_WC_Networks::TRON );
+			$order->update_meta_data( P2Flux_WC_Networks::TX_ID_META, P2Flux_WC_Networks::tx_id( P2Flux_WC_Networks::TRON, $hash ) );
+		}
 		$order->add_order_note(
-			sprintf(
-				/* translators: 1: explorer URL. */
-				__( 'P2Flux payment verified on chain. Transaction: %s', 'p2flux-for-woocommerce' ),
-				$explorer . '/tx/' . $hash
+			( P2Flux_WC_Networks::TRON === $network
+				? sprintf(
+					/* translators: 1: explorer URL. */
+					__( 'P2Flux payment in USDT on Tron verified on chain. Transaction: %s', 'p2flux-for-woocommerce' ),
+					$tx_url
+				)
+				: sprintf(
+					/* translators: 1: explorer URL. */
+					__( 'P2Flux payment verified on chain. Transaction: %s', 'p2flux-for-woocommerce' ),
+					$tx_url
+				)
 			) . P2Flux_WC_Client::merchant_ref_note( isset( $verdict['merchant_ref'] ) ? $verdict['merchant_ref'] : null )
 		);
 		self::note_economics( $order, $verdict );
@@ -512,6 +584,10 @@ class P2Flux_WC_Payments {
 	 * @return void
 	 */
 	private static function note_economics( $order, array $verdict ) {
+		if ( P2Flux_WC_Networks::TRON === self::network_of( $verdict ) ) {
+			self::note_tron_economics( $order, $verdict );
+			return;
+		}
 		$sponsored = isset( $verdict['gas_payment_mode'] ) && 'payment_token' === $verdict['gas_payment_mode'];
 		$order->update_meta_data( '_p2flux_gas_mode', $sponsored ? P2Flux_WC_Sponsorship::SPONSORED : P2Flux_WC_Sponsorship::NATIVE );
 		self::note_private( $order, $verdict, true );
@@ -548,6 +624,48 @@ class P2Flux_WC_Payments {
 					/* translators: 1: USDC the merchant received. */
 					__( 'P2Flux: the customer paid the network fee in ETH. You received %1$s USDC.', 'p2flux-for-woocommerce' ),
 					$net
+				)
+		);
+	}
+
+	/**
+	 * The network a verdict names: 'tron', or Base for every answer without one.
+	 *
+	 * @param array $verdict Verification or recovery response.
+	 * @return string
+	 */
+	private static function network_of( array $verdict ) {
+		return isset( $verdict['network'] ) && P2Flux_WC_Networks::TRON === $verdict['network'] ? P2Flux_WC_Networks::TRON : P2Flux_WC_Networks::BASE;
+	}
+
+	/**
+	 * What a USDT payment on Tron brought the merchant. The customer paid the network fee themselves (in
+	 * TRX, or with energy P2Flux lent and the merchant's payouts repay); nothing here claims otherwise.
+	 *
+	 * @param WC_Order $order   Order being paid.
+	 * @param array    $verdict Verification or recovery response.
+	 * @return void
+	 */
+	private static function note_tron_economics( $order, array $verdict ) {
+		$order->update_meta_data( '_p2flux_gas_mode', P2Flux_WC_Sponsorship::NATIVE );
+		$order->update_meta_data( '_p2flux_refundable', 'yes' );
+		$accounting = isset( $verdict['accounting'] ) && is_array( $verdict['accounting'] ) ? $verdict['accounting'] : array();
+		if ( ! isset( $accounting['merchant_net_units'] ) || ! ctype_digit( (string) $accounting['merchant_net_units'] ) ) {
+			return;
+		}
+		$lent = isset( $accounting['lent_energy_units'] ) && ctype_digit( (string) $accounting['lent_energy_units'] ) ? (int) $accounting['lent_energy_units'] : 0;
+		$order->add_order_note(
+			$lent > 0
+				? sprintf(
+					/* translators: 1: USDT the merchant nets, 2: network fee in USDT. */
+					__( 'P2Flux: paid in USDT on Tron. You receive %1$s USDT after fees; this includes repaying %2$s USDT of network fee P2Flux lent the customer, collected from your next payouts.', 'p2flux-for-woocommerce' ),
+					P2Flux_WC_Money::display( (int) $accounting['merchant_net_units'] ),
+					P2Flux_WC_Money::display( $lent )
+				)
+				: sprintf(
+					/* translators: 1: USDT the merchant nets. */
+					__( 'P2Flux: paid in USDT on Tron; the customer paid the network fee in TRX. You receive %1$s USDT after fees.', 'p2flux-for-woocommerce' ),
+					P2Flux_WC_Money::display( (int) $accounting['merchant_net_units'] )
 				)
 		);
 	}
@@ -639,8 +757,10 @@ class P2Flux_WC_Payments {
 	 */
 	private static function flag_duplicate( $order, $intent, array $verdict ) {
 		$hash = isset( $verdict['tx_hash'] ) ? (string) $verdict['tx_hash'] : '';
+		// The settled intent itself only pays twice across networks (a dual order), and P2Flux names that one.
+		$other_network = isset( $verdict['network'] ) && self::network_of( $verdict ) !== P2Flux_WC_Networks::of_order( $order );
 		if ( '' === $hash
-			|| (string) $intent === (string) $order->get_meta( '_p2flux_settled_intent' )
+			|| ( (string) $intent === (string) $order->get_meta( '_p2flux_settled_intent' ) && ! $other_network )
 			|| strtolower( $hash ) === strtolower( (string) $order->get_meta( '_p2flux_tx_hash' ) ) ) {
 			return;
 		}
@@ -652,9 +772,12 @@ class P2Flux_WC_Payments {
 
 		$paid_amount = isset( $verdict['amount'] ) ? (string) $verdict['amount'] : '';
 		$paid_units  = '' !== $paid_amount ? P2Flux_WC_Money::to_scaled( $paid_amount ) : null;
-		$explorer    = P2Flux_WC_Client::explorer_url( (string) $order->get_meta( '_p2flux_env' ) );
+		$network     = self::network_of( $verdict );
 
-		P2Flux_WC_Intents::set_status( $order, $intent, P2Flux_WC_Intents::DUPLICATE );
+		// The intent that settled the order stays settled; its second payment is recorded below.
+		if ( (string) $intent !== (string) $order->get_meta( '_p2flux_settled_intent' ) ) {
+			P2Flux_WC_Intents::set_status( $order, $intent, P2Flux_WC_Intents::DUPLICATE );
+		}
 		$order->update_meta_data(
 			'_p2flux_unexpected_payment',
 			wp_json_encode(
@@ -663,15 +786,16 @@ class P2Flux_WC_Payments {
 					'tx_hash'   => $hash,
 					'units'     => (int) $paid_units,
 					'duplicate' => true,
-				)
+				) + ( P2Flux_WC_Networks::TRON === $network ? array( 'network' => P2Flux_WC_Networks::TRON ) : array() )
 			)
 		);
 		$order->add_order_note(
 			sprintf(
-				/* translators: 1: amount in USDC, 2: explorer URL. */
-				__( 'P2Flux: a second payment of %1$s USDC arrived for this order after it was already paid. It has NOT been applied to the order - refund it to the customer: %2$s', 'p2flux-for-woocommerce' ),
+				/* translators: 1: amount, 2: explorer URL, 3: coin (USDC or USDT). */
+				__( 'P2Flux: a second payment of %1$s %3$s arrived for this order after it was already paid. It has NOT been applied to the order - refund it to the customer: %2$s', 'p2flux-for-woocommerce' ),
 				$paid_amount,
-				$explorer . '/tx/' . $hash
+				P2Flux_WC_Networks::tx_url( $network, (string) $order->get_meta( '_p2flux_env' ), $hash ),
+				P2Flux_WC_Networks::coin( $network )
 			)
 		);
 		self::note_private( $order, $verdict );

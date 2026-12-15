@@ -70,6 +70,7 @@ class P2Flux_WC_Refunds {
 		if ( $amount < 1 ) {
 			return new WP_Error( 'p2flux_amount', __( 'The amount this order paid in USDC is not recorded, so it cannot be refunded automatically.', 'p2flux-for-woocommerce' ) );
 		}
+		$tron_refund = 0 === strpos( (string) ( $original['intent'] ?? '' ), 'p2t' );
 
 		// Reserve first. Preparing terms is a network call, and a second click during it would
 		// otherwise produce a second perfectly valid refund token.
@@ -100,10 +101,11 @@ class P2Flux_WC_Refunds {
 			return new WP_Error( 'p2flux_unavailable', __( 'P2Flux did not return a refund session. Please try again in a moment.', 'p2flux-for-woocommerce' ) );
 		}
 
+		// The same hosted page serves both networks; it reads the network from the token.
 		return array(
 			'url'   => P2Flux_WC_Client::checkout_url( $environment ) . '/#/refund/' . rawurlencode( (string) $prepared['refund_token'] ),
 			'units' => $amount,
-		);
+		) + ( $tron_refund ? array( 'network' => P2Flux_WC_Networks::TRON ) : array() );
 	}
 
 	/**
@@ -120,6 +122,10 @@ class P2Flux_WC_Refunds {
 	public static function verify( $order, $hash = '' ) {
 		$state = self::state( $order );
 		$hash  = '' !== $hash ? $hash : (string) $state['refund_tx_hash'];
+		// Tron's refund page reports its transaction without 0x; it is kept in the 0x form like every other.
+		if ( 1 === preg_match( '/^[0-9a-fA-F]{64}$/D', $hash ) ) {
+			$hash = '0x' . strtolower( $hash );
+		}
 
 		if ( '' === $hash ) {
 			return new WP_Error( 'p2flux_no_tx', __( 'No refund transaction has been recorded for this order yet.', 'p2flux-for-woocommerce' ) );
@@ -184,16 +190,17 @@ class P2Flux_WC_Refunds {
 					return true;
 				}
 
-				$explorer = P2Flux_WC_Client::explorer_url( (string) $order->get_meta( '_p2flux_env' ) );
+				$network = P2Flux_WC_Networks::of_order( $order );
 
 				wc_create_refund(
 					array(
 						'order_id' => $order->get_id(),
 						'amount'   => $order->get_total(),
 						'reason'   => sprintf(
-							/* translators: 1: transaction URL. */
-							__( 'Refunded in USDC via P2Flux: %s', 'p2flux-for-woocommerce' ),
-							$explorer . '/tx/' . $hash
+							/* translators: 1: transaction URL, 2: coin (USDC or USDT). */
+							__( 'Refunded in %2$s via P2Flux: %1$s', 'p2flux-for-woocommerce' ),
+							P2Flux_WC_Networks::tx_url( $network, (string) $order->get_meta( '_p2flux_env' ), $hash ),
+							P2Flux_WC_Networks::coin( $network )
 						),
 						// The money already moved, from the merchant's own wallet. Asking the gateway to
 						// send it would either fail or send it twice.
@@ -233,6 +240,10 @@ class P2Flux_WC_Refunds {
 		}
 
 		$auth_id = (string) $order->get_meta( '_p2flux_auth_id' );
+		$why_not = self::tron_unsupported( $order );
+		if ( null !== $why_not ) {
+			return $why_not;
+		}
 
 		if ( '' !== $auth_id ) {
 			$subscription = self::subscription_for( $order );
@@ -261,6 +272,31 @@ class P2Flux_WC_Refunds {
 			'intent'  => $intent,
 			'tx_hash' => $hash,
 		);
+	}
+
+	/**
+	 * Why P2Flux cannot refund this USDT payment yet, or null when it can (or the order is not Tron).
+	 *
+	 * Two Tron cases the API does not take yet: a subscription charge on Tron, and a Base order (one
+	 * that also took USDT) that the customer paid on Tron - the Base API has no Tron refund. Nothing is
+	 * reserved and nothing is recorded: the merchant refunds from their Tron wallet, and records it in
+	 * WooCommerce by hand.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return WP_Error|null
+	 */
+	public static function tron_unsupported( $order ) {
+		if ( P2Flux_WC_Networks::TRON !== P2Flux_WC_Networks::of_order( $order ) ) {
+			return null;
+		}
+		if ( '' !== (string) $order->get_meta( '_p2flux_auth_id' ) ) {
+			return new WP_Error( 'p2flux_tron_subscription_refund', __( 'P2Flux cannot refund a USDT subscription payment on Tron yet. Nothing was sent. Refund it from your own Tron wallet to the customer’s wallet, then record the refund in WooCommerce by hand.', 'p2flux-for-woocommerce' ) );
+		}
+		if ( 0 !== strpos( (string) $order->get_meta( '_p2flux_settled_intent' ), 'p2t' ) ) {
+			return new WP_Error( 'p2flux_tron_dual_refund', __( 'This order was paid in USDT on Tron through a Base payment, which P2Flux cannot refund automatically yet. Nothing was sent. Refund it from your own Tron wallet to the customer’s wallet, then record the refund in WooCommerce by hand.', 'p2flux-for-woocommerce' ) );
+		}
+
+		return null;
 	}
 
 	/**

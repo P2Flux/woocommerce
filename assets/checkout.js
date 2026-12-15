@@ -284,6 +284,44 @@
 		}, 5000 );
 	}
 
+	/**
+	 * While the wallet window is open for a USDT payment (or a Base order the customer may pay in USDT),
+	 * ask the store whether the payment arrived. Tron's checkout window never messages this page, so
+	 * this is how the page learns of it. Every 12 seconds (the store answers one check per 10 seconds),
+	 * for about 15 minutes; the button below the line stays for anyone slower.
+	 */
+	var watchingPaid = false;
+	function watchPaid() {
+		if ( 'pay' !== config.mode || ! config.poll || watchingPaid ) {
+			return;
+		}
+		watchingPaid = true;
+		var polls = 0;
+		var timer = window.setInterval( function () {
+			polls++;
+			if ( settled || polls > 75 ) {
+				window.clearInterval( timer );
+				watchingPaid = false;
+				return;
+			}
+			post( config.ajax.check, {} )
+				.then( function ( response ) {
+					var result = response && response.data ? response.data : {};
+					if ( 'paid' === result.status ) {
+						window.clearInterval( timer );
+						done( result.redirect );
+						return;
+					}
+					if ( 'confirming' === result.status ) {
+						transactionKnown();
+						say( config.i18n.confirming, 'busy' );
+						paymentMayExist();
+					}
+				} )
+				.catch( function () {} );
+		}, 12000 );
+	}
+
 	function hostedUrl() {
 		// Remember which intent the window was sent to pay: the one verification must ask about,
 		// even if the page's current intent changes while that window is still open.
@@ -314,6 +352,7 @@
 		say( config.i18n.opening, 'busy' );
 		watchPopup();
 		watchAuthorized();
+		watchPaid();
 		return true;
 	};
 
@@ -340,6 +379,7 @@
 			say( config.i18n.opening, 'busy' );
 			watchPopup();
 			watchAuthorized();
+			watchPaid();
 		} );
 	}
 

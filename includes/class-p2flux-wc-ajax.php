@@ -52,6 +52,10 @@ class P2Flux_WC_Ajax {
 		}
 
 		$hash = isset( $_POST['tx_hash'] ) ? sanitize_text_field( wp_unslash( $_POST['tx_hash'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- the nonce was checked in authorized_order() before this runs.
+		// A Tron transaction id comes without 0x; it is checked in the 0x form the order stores.
+		if ( preg_match( '/^[0-9a-fA-F]{64}$/', $hash ) && P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( P2Flux_WC_Intents::active( $order ) ) ) {
+			$hash = '0x' . $hash;
+		}
 		if ( ! preg_match( '/^0x[0-9a-fA-F]{64}$/', $hash ) ) {
 			wp_send_json_error( array( 'code' => 'INVALID_TX' ), 400 );
 		}
@@ -141,6 +145,9 @@ class P2Flux_WC_Ajax {
 				continue;
 			}
 
+			if ( ! empty( $found['found'] ) && empty( $found['valid'] ) ) {
+				P2Flux_WC_Payments::other_network( $order, $intent['intent'], $found );
+			}
 			if ( ! empty( $found['found'] ) && ! empty( $found['valid'] ) ) {
 				P2Flux_WC_Payments::settle( $order, $intent['intent'], $found );
 
@@ -306,7 +313,9 @@ class P2Flux_WC_Ajax {
 		$order = self::admin_order();
 		$hash  = isset( $_POST['refund_tx_hash'] ) ? sanitize_text_field( wp_unslash( $_POST['refund_tx_hash'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- the nonce was checked in admin_order() before this runs.
 
-		if ( '' !== $hash && ! preg_match( '/^0x[0-9a-fA-F]{64}$/', $hash ) ) {
+		// A Tron refund's transaction id has no 0x (the Tron refund page reports it bare).
+		$pattern = P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_order( $order ) ? '/^(0x)?[0-9a-fA-F]{64}$/' : '/^0x[0-9a-fA-F]{64}$/';
+		if ( '' !== $hash && ! preg_match( $pattern, $hash ) ) {
 			wp_send_json_error( array( 'message' => __( 'That is not a transaction hash.', 'p2flux-for-woocommerce' ) ), 400 );
 		}
 

@@ -85,6 +85,8 @@ class P2Flux_WC_Checkout_Page {
 		$environment = (string) $order->get_meta( '_p2flux_env' );
 		$units       = (int) $order->get_meta( '_p2flux_units' );
 		$rate        = (string) $order->get_meta( '_p2flux_rate' );
+		$tron        = ! empty( $config['tron'] );
+		$coin        = $tron ? 'USDT' : 'USDC';
 
 		?>
 		<div class="p2flux-pay">
@@ -97,7 +99,7 @@ class P2Flux_WC_Checkout_Page {
 			</div>
 
 			<p class="p2flux-pay__amount">
-				<?php echo esc_html( P2Flux_WC_Money::display( $units ) ); ?><span>USDC</span>
+				<?php echo esc_html( P2Flux_WC_Money::display( $units ) ); ?><span><?php echo esc_html( $coin ); ?></span>
 			</p>
 
 			<?php if ( '' !== $rate && '1' !== $rate ) : ?>
@@ -105,10 +107,11 @@ class P2Flux_WC_Checkout_Page {
 					<?php
 					echo esc_html(
 						sprintf(
-							/* translators: 1: exchange rate, 2: store currency code. */
-							__( 'Converted at 1 USDC = %1$s %2$s.', 'p2flux-for-woocommerce' ),
+							/* translators: 1: exchange rate, 2: store currency code, 3: coin (USDC or USDT). */
+							__( 'Converted at 1 %3$s = %1$s %2$s.', 'p2flux-for-woocommerce' ),
 							$rate,
-							get_woocommerce_currency()
+							get_woocommerce_currency(),
+							$coin
 						)
 					);
 					?>
@@ -117,13 +120,42 @@ class P2Flux_WC_Checkout_Page {
 
 			<p class="p2flux-pay__meta">
 				<?php
-				echo esc_html(
-					'subscribe' === $config['mode']
-						? __( 'One wallet signature sets this up. Your wallet is not asked again for renewals.', 'p2flux-for-woocommerce' )
-						: __( 'Paid from your own wallet on Base. The money goes straight to the store.', 'p2flux-for-woocommerce' )
-				);
+				if ( $tron ) {
+					echo esc_html(
+						'subscribe' === $config['mode']
+							? __( 'Paid in USDT on Tron from your own wallet. You approve the subscription and pay the first period now; renewals are collected without asking your wallet again. Your wallet needs some TRX for the network fee.', 'p2flux-for-woocommerce' )
+							: __( 'Paid in USDT on Tron from your own wallet. The money goes straight to the store. Your wallet needs some TRX for the network fee, unless the checkout offers to cover it.', 'p2flux-for-woocommerce' )
+					);
+				} else {
+					echo esc_html(
+						'subscribe' === $config['mode']
+							? __( 'One wallet signature sets this up. Your wallet is not asked again for renewals.', 'p2flux-for-woocommerce' )
+							: __( 'Paid from your own wallet on Base. The money goes straight to the store.', 'p2flux-for-woocommerce' )
+					);
+				}
 				?>
 			</p>
+
+			<?php if ( $tron && 'subscribe' === $config['mode'] && ! empty( $config['maxFee'] ) ) : ?>
+				<p class="p2flux-pay__meta">
+					<?php
+					echo esc_html(
+						! empty( $config['estFee'] )
+							? sprintf(
+								/* translators: 1: estimated network fee in USDT, 2: maximum network fee in USDT. */
+								__( 'Each renewal also pays the Tron network fee from your USDT: about %1$s USDT now, never more than %2$s USDT.', 'p2flux-for-woocommerce' ),
+								$config['estFee'],
+								$config['maxFee']
+							)
+							: sprintf(
+								/* translators: 1: maximum network fee in USDT. */
+								__( 'Each renewal also pays the Tron network fee from your USDT, never more than %1$s USDT.', 'p2flux-for-woocommerce' ),
+								$config['maxFee']
+							)
+					);
+					?>
+				</p>
+			<?php endif; ?>
 
 			<?php if ( 'pay' === $config['mode'] ) : ?>
 				<p class="p2flux-pay__meta" id="p2flux-gas-note"<?php echo P2Flux_WC_Sponsorship::SPONSORED === $config['gas'] ? '' : ' hidden'; ?>>
@@ -159,7 +191,11 @@ class P2Flux_WC_Checkout_Page {
 
 			<?php if ( P2Flux_WC_Client::TEST === $environment ) : ?>
 				<p class="p2flux-pay__note">
-					<?php esc_html_e( 'Test mode: this payment settles on Base Sepolia and moves no real money.', 'p2flux-for-woocommerce' ); ?>
+					<?php
+					$tron
+						? esc_html_e( 'Test mode: this payment settles on Tron Nile and moves no real money.', 'p2flux-for-woocommerce' )
+						: esc_html_e( 'Test mode: this payment settles on Base Sepolia and moves no real money.', 'p2flux-for-woocommerce' );
+					?>
 				</p>
 			<?php endif; ?>
 		</div>
@@ -189,15 +225,16 @@ class P2Flux_WC_Checkout_Page {
 		 * so the intent is refreshed if it has expired. Reuse is the normal path: minting one per
 		 * page load would leave several live payment instructions for one order.
 		 */
-		$intent = P2Flux_WC_Payments::ensure_intent(
-			$order,
-			array(
-				'units'       => $units,
-				'recipient'   => strtolower( (string) $gateway->get_option( 'recipient' ) ),
-				'environment' => (string) $order->get_meta( '_p2flux_env' ) ?: P2Flux_WC_Client::current_environment(),
-				'rate'        => $rate,
-			)
+		$settings = array(
+			'recipient'      => (string) $gateway->get_option( 'recipient' ),
+			'networks'       => (string) $gateway->get_option( 'networks' ),
+			'tron_recipient' => (string) $gateway->get_option( 'tron_recipient' ),
 		);
+		$context  = P2Flux_WC_Networks::one_time_context( $order, $settings, $units, $rate, (string) $order->get_meta( '_p2flux_env' ) ?: P2Flux_WC_Client::current_environment() );
+		if ( is_wp_error( $context ) ) {
+			return $context;
+		}
+		$intent = P2Flux_WC_Payments::ensure_intent( $order, $context );
 
 		if ( is_wp_error( $intent ) ) {
 			return $intent;
@@ -221,11 +258,17 @@ class P2Flux_WC_Checkout_Page {
 			}
 		}
 
+		$tron = P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $intent );
+
 		return self::base_config( $order ) + array(
 			'mode'     => 'pay',
 			'token'    => $intent['intent'],
 			'gas'      => $gas,
-			'switchTo' => $switch_to,
+			'switchTo' => $tron ? '' : $switch_to,
+			'tron'     => $tron,
+			/* Tron's checkout window tells this page nothing (Base's does): a USDT payment, or a Base order the
+			 * customer may pay in USDT, is found by asking the store while the window is open. */
+			'poll'     => $tron || ! empty( $intent['tron_recipient'] ),
 			// A customer coming back to an intent they were given earlier may already have paid it:
 			// the page asks once before offering to pay. A just-minted intent cannot have been paid.
 			'recheck'  => isset( $intent['created'] ) && time() - (int) $intent['created'] > MINUTE_IN_SECONDS,
@@ -255,10 +298,49 @@ class P2Flux_WC_Checkout_Page {
 			return new WP_Error( 'p2flux_setup', __( 'This authorization link has expired. Please start the subscription again from the checkout.', 'p2flux-for-woocommerce' ) );
 		}
 
+		$tron = P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $pending );
+
 		return self::base_config( $order ) + array(
 			'mode'  => 'subscribe',
 			'token' => $pending['setup_token'],
-		);
+		) + ( $tron ? self::tron_subscription_fees( $pending ) : array() );
+	}
+
+	/**
+	 * What a Tron subscription's renewals may add for the network fee: the maximum the customer signs,
+	 * and P2Flux's current estimate when it gives one (absent when unknown, or not below the maximum).
+	 *
+	 * @param array $pending The pending setup.
+	 * @return array<string,mixed>
+	 */
+	private static function tron_subscription_fees( array $pending ) {
+		$out = array( 'tron' => true );
+		if ( empty( $pending['max_fee_units'] ) ) {
+			return $out;
+		}
+		$out['maxFee'] = P2Flux_WC_Money::display( (int) $pending['max_fee_units'] );
+
+		$key      = 'p2flux_wc_tron_fee_' . md5( (string) $pending['setup_token'] );
+		$estimate = get_transient( $key );
+		if ( false === $estimate ) {
+			$estimate = '';
+			try {
+				$resolved = P2Flux_WC_Client::for_environment( (string) $pending['environment'] )->resolveSubscription( (string) $pending['setup_token'] );
+				$units    = isset( $resolved['estimated_gas_reimbursement_units'] ) ? (string) $resolved['estimated_gas_reimbursement_units'] : '';
+				if ( ctype_digit( $units ) && (int) $units < (int) $pending['max_fee_units'] ) {
+					$estimate = P2Flux_WC_Money::display( (int) $units );
+				}
+			} catch ( \Exception $e ) {
+				$estimate = '';
+			}
+			// An estimate moves with the price of energy; ten minutes is fresh enough for a pay page.
+			set_transient( $key, $estimate, 10 * MINUTE_IN_SECONDS );
+		}
+		if ( '' !== $estimate ) {
+			$out['estFee'] = $estimate;
+		}
+
+		return $out;
 	}
 
 	/**
