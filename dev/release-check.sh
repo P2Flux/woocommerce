@@ -35,10 +35,15 @@ done < <(find "$root/includes" "$root/p2flux-for-woocommerce.php" "$root/uninsta
 # example that gets pasted), and the development period fixture must never be described as a feature.
 grep -q "p2s2\." "$root/readme.txt" && note "readme.txt exposes a capability prefix"
 grep -qi "60.second\|short.period\|P2FLUX_WC_DEV" "$root/readme.txt" && note "readme.txt documents the development fixture"
-# The vendored SDK must be exactly the v0.16.0 release, copied from the tag. An exact match: a
-# describe string such as `v0.16.0-4-g7cf8626` (a commit AFTER the tag) must fail here.
-grep -qF 'at `v0.16.0` (commit `3f94c5b0fdeb7eb2c4f984ec7848bfb24f7c6942`)' "$root/includes/vendor/p2flux/VENDORED.md" \
-  || note "vendored SDK is not exactly the v0.16.0 tag"
+# The vendored SDK must be a release, copied from its tag. A development copy of an SDK branch
+# (dev/vendor-sdk.sh --unreleased) is never shippable.
+grep -q "UNRELEASED" "$root/includes/vendor/p2flux/VENDORED.md" \
+  && note "the vendored SDK is an unreleased development copy: re-vendor from the SDK release tag"
+# An exact match on the release this version is built for: a describe string such as
+# `v0.17.0-4-g7cf8626` (a commit AFTER the tag) must fail here. USDT on Tron needs sdk-php 0.17.0;
+# set its commit here when that tag exists.
+grep -qE 'at `v0\.17\.0` \(commit `[0-9a-f]{40}`\)' "$root/includes/vendor/p2flux/VENDORED.md" \
+  || note "vendored SDK is not the v0.17.0 tag"
 # The bundled zip: build it the way the release does, and look inside.
 tmp="$(mktemp -d)"
 ( cd "$root" && git archive --format=tar --prefix=p2flux-for-woocommerce/ HEAD | tar -x -C "$tmp" ) 2>/dev/null
@@ -66,6 +71,7 @@ php "$root/tests/unit.php" >/dev/null || note "the unit suite does not pass"
 php "$root/tests/integration.php" >/dev/null || note "the invariant suite does not pass"
 php "$root/tests/native.php" >/dev/null || note "the native subscription suite does not pass"
 php "$root/tests/payments.php" >/dev/null || note "the one-time payment suite does not pass"
+php "$root/tests/tron.php" >/dev/null || note "the USDT on Tron suite does not pass"
 
 # The three places a version is written must agree, and the readme must describe that version.
 v_header="$(grep -m1 '^ \* Version:' "$root/p2flux-for-woocommerce.php" | awk '{print $3}')"

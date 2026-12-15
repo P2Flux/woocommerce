@@ -34,14 +34,32 @@ final class ChargeResult
         public readonly ?string $merchantRef = null,
         /** With merchantRef on an API that sends it: true only when the creator proved control of the receiving wallet. */
         public readonly ?bool $merchantRefVerified = null,
+        /** 'base' or 'tron': the network, and so the P2Flux API, this charge is about. */
+        public readonly string $network = 'base',
+        /** The network's own transaction id: Base the 0x hash, Tron 64 hex digits without 0x ($txHash is then 0x + it). */
+        public readonly ?string $txId = null,
+        /** Tron renewals: what the charge settled (decimal USDT) and the period it paid for (ISO 8601), when stated. */
+        public readonly ?string $net = null,
+        public readonly ?string $fee = null,
+        public readonly ?string $fixedFee = null,
+        public readonly ?string $gasReimbursement = null,
+        public readonly ?string $periodStart = null,
+        public readonly ?string $periodEnd = null,
     ) {
     }
 
     /**
      * @param array<string, mixed> $body
+     * @param string $network the API that answered ('base' or 'tron'), unless the body names its own network
      */
-    public static function fromArray(array $body): self
+    public static function fromArray(array $body, string $network = 'base'): self
     {
+        $network = ($body['network'] ?? null) === 'tron' || ($body['network'] ?? null) === 'base' ? $body['network'] : $network;
+        // Tron names its transaction tx_id (no 0x); the Base-shaped txHash carries the 0x.
+        $id = $body['tx_id'] ?? $body['tx_hash'] ?? null;
+        $id = is_string($id) ? ($network === 'tron' ? (string) preg_replace('/^0x/i', '', $id) : $id) : null;
+        $str = static fn (string $key): ?string => is_string($body[$key] ?? null) ? $body[$key] : null;
+
         $status = (string) ($body['status'] ?? $body['error'] ?? 'INTERNAL_ERROR');
         $action = (string) ($body['action'] ?? P2FluxClient::ACTIONS[$status] ?? 'RETRY_LATER');
 
@@ -52,7 +70,7 @@ final class ChargeResult
             action: $action,
             // WAIT is retryable in the only sense that matters: ask the same question again.
             retryable: $action === 'RETRY_LATER' || $action === 'WAIT',
-            txHash: isset($body['tx_hash']) ? (string) $body['tx_hash'] : null,
+            txHash: isset($body['tx_hash']) ? (string) $body['tx_hash'] : ($network === 'tron' && $id !== null ? '0x' . $id : null),
             amount: isset($body['amount']) ? (string) $body['amount'] : null,
             subscriptionId: isset($body['subscription_id']) ? (string) $body['subscription_id'] : null,
             periodIndex: isset($body['period_index']) ? (int) $body['period_index'] : null,
@@ -60,6 +78,14 @@ final class ChargeResult
             raw: $body,
             merchantRef: is_string($body['merchant_ref'] ?? null) ? $body['merchant_ref'] : null,
             merchantRefVerified: is_bool($body['merchant_ref_verified'] ?? null) ? $body['merchant_ref_verified'] : null,
+            network: $network,
+            txId: $id,
+            net: $str('net'),
+            fee: $str('fee'),
+            fixedFee: $str('fixed_fee'),
+            gasReimbursement: $str('gas_reimbursement'),
+            periodStart: $str('period_start'),
+            periodEnd: $str('period_end'),
         );
     }
 }

@@ -17,7 +17,9 @@ final class P2FluxException extends \RuntimeException
         public readonly string $status,
         public readonly string $action,
         public readonly array $raw = [],
+        string $message = '',
     ) {
-        parent::__construct($status);
+        // The message is the status unless one is given (a local refusal that must say what to fix).
+        parent::__construct($message !== '' ? $message : $status);
     }
 }
