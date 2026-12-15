@@ -519,7 +519,7 @@ function p2flux_test_filter( $tag, $callback ) {
  * @return callable
  */
 function p2flux_test_transport() {
-	return static function ( $url, $payload, $timeout ) {
+	return static function ( $url, $payload, $timeout, $headers = array(), $method = 'POST' ) {
 		unset( $timeout );
 
 		$path = wp_parse_url_path( $url );
@@ -527,6 +527,9 @@ function p2flux_test_transport() {
 		$GLOBALS['p2flux_test_calls'][] = array(
 			'path'    => $path,
 			'payload' => $payload,
+			'method'  => $method,
+			'headers' => $headers,
+			'url'     => $url,
 		);
 		// Never reset, so a suite can assert something over everything it did.
 		$GLOBALS['p2flux_test_ever'][] = array(

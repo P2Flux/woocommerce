@@ -8,8 +8,10 @@
  * refund for an old order has to go back to the API that issued it. Passing the current setting
  * instead is how a test order becomes permanently unverifiable.
  *
- * The transport is `wp_remote_post`, always. WordPress.org rejects plugins that call curl directly,
- * and the vendored SDK ships without its curl transport for exactly that reason.
+ * The transport is `wp_remote_request`, always. WordPress.org rejects plugins that call curl directly,
+ * and the vendored SDK ships without its curl transport for exactly that reason. It takes the SDK's
+ * full signature - URL, payload, timeout, headers, method - because the Tron API reads its contract
+ * by GET; a transport that dropped the method would POST there and get nothing back.
  *
  * @package P2Flux_For_WooCommerce
  */
@@ -70,6 +72,26 @@ class P2Flux_WC_Client {
 	}
 
 	/**
+	 * The Tron API for an environment, or '' to let the SDK decide.
+	 *
+	 * '' is right for P2Flux's own hosts: the SDK then uses `<API base>/tron`. A store that filters
+	 * `p2flux_wc_api_url` to a host of its own names the Tron API here as well, or Tron calls fail
+	 * with TRON_NOT_CONFIGURED - nothing is ever sent to a guessed host.
+	 *
+	 * @param string $environment TEST | LIVE.
+	 * @return string
+	 */
+	public static function tron_api_url( $environment ) {
+		/**
+		 * Filter the Tron API base. '' (default) = the SDK's own default for P2Flux's hosts.
+		 *
+		 * @param string $url         Tron API base, or ''.
+		 * @param string $environment TEST | LIVE.
+		 */
+		return trim( (string) apply_filters( 'p2flux_wc_tron_api_url', '', $environment ) );
+	}
+
+	/**
 	 * Hosted checkout base for an environment.
 	 *
 	 * @param string $environment TEST | LIVE.
@@ -107,13 +129,17 @@ class P2Flux_WC_Client {
 	public static function for_environment( $environment, $timeout = self::TIMEOUT ) {
 		$environment = self::LIVE === $environment ? self::LIVE : self::TEST;
 
-		return new P2FluxClient(
-			array(
-				'apiUrl'    => self::api_url( $environment ),
-				'timeout'   => (int) $timeout,
-				'transport' => self::transport(),
-			)
+		$options = array(
+			'apiUrl'    => self::api_url( $environment ),
+			'timeout'   => (int) $timeout,
+			'transport' => self::transport(),
 		);
+		$tron    = self::tron_api_url( $environment );
+		if ( '' !== $tron ) {
+			$options['tronApiUrl'] = $tron;
+		}
+
+		return new P2FluxClient( $options );
 	}
 
 	/**
@@ -231,18 +257,18 @@ class P2Flux_WC_Client {
 	 * @return callable
 	 */
 	private static function merchant_ref_fallback( callable $send ) {
-		return static function ( $url, $payload, $timeout ) use ( $send ) {
+		return static function ( $url, $payload, $timeout, $headers = array(), $method = 'POST' ) use ( $send ) {
 			$memo    = 'p2flux_wc_no_mr_' . md5( (string) wp_parse_url( (string) $url, PHP_URL_HOST ) );
 			$has_ref = is_array( $payload ) && isset( $payload['merchant_ref'] );
 			if ( $has_ref && get_transient( $memo ) ) {
 				unset( $payload['merchant_ref'] );
 				$has_ref = false;
 			}
-			$answer = $send( $url, $payload, $timeout );
+			$answer = $send( $url, $payload, $timeout, $headers, $method );
 			if ( $has_ref && 400 === (int) $answer[0]
 				&& isset( $answer[1]['error'] ) && 'INVALID_REQUEST' === $answer[1]['error'] ) {
 				unset( $payload['merchant_ref'] );
-				$answer = $send( $url, $payload, $timeout );
+				$answer = $send( $url, $payload, $timeout, $headers, $method );
 				// Only a success proves the API lacks merchant_ref; a 5xx proves nothing.
 				$status = (int) $answer[0];
 				if ( $status >= 200 && $status < 300 ) {
@@ -263,12 +289,12 @@ class P2Flux_WC_Client {
 	 * @return callable
 	 */
 	private static function contract_v2_fallback( callable $send ) {
-		return static function ( $url, $payload, $timeout ) use ( $send ) {
-			$answer = $send( $url, $payload, $timeout );
+		return static function ( $url, $payload, $timeout, $headers = array(), $method = 'POST' ) use ( $send ) {
+			$answer = $send( $url, $payload, $timeout, $headers, $method );
 			if ( is_array( $payload ) && isset( $payload['contract_version'] ) && 2 === (int) $payload['contract_version']
 				&& 400 === (int) $answer[0] && isset( $answer[1]['reason'] ) && 'CONTRACTS_V2_UNAVAILABLE' === $answer[1]['reason'] ) {
 				unset( $payload['contract_version'] );
-				$answer = $send( $url, $payload, $timeout );
+				$answer = $send( $url, $payload, $timeout, $headers, $method );
 			}
 
 			return $answer;
@@ -276,22 +302,28 @@ class P2Flux_WC_Client {
 	}
 
 	/**
-	 * wp_remote_post as an SDK transport.
+	 * wp_remote_request as an SDK transport: ($url, $payload, $timeout, $headers, $method).
+	 *
+	 * The SDK passes headers (a merchant token, a partner key) fourth and the method fifth; both are
+	 * sent as given. A GET carries no body. Before 1.5.0 this was wp_remote_post with three arguments,
+	 * and a Base call still arrives exactly that way: POST, JSON, the same timeout.
 	 *
 	 * @return callable
 	 */
 	private static function wp_transport() {
-		return static function ( $url, $payload, $timeout ) {
-			$response = wp_remote_post(
-				$url,
-				array(
-					'headers' => array( 'Content-Type' => 'application/json' ),
-					'body'    => wp_json_encode( empty( $payload ) ? (object) array() : $payload ),
-					// WordPress defaults to five seconds, which would abandon most charges while
-					// they are still confirming - and the SDK's own timeout would never apply.
-					'timeout' => (int) $timeout,
-				)
+		return static function ( $url, $payload, $timeout, $headers = array(), $method = 'POST' ) {
+			$method = 'GET' === strtoupper( (string) $method ) ? 'GET' : 'POST';
+			$args   = array(
+				'method'  => $method,
+				'headers' => array_merge( is_array( $headers ) ? $headers : array(), array( 'Content-Type' => 'application/json' ) ),
+				// WordPress defaults to five seconds, which would abandon most charges while
+				// they are still confirming - and the SDK's own timeout would never apply.
+				'timeout' => (int) $timeout,
 			);
+			if ( 'POST' === $method ) {
+				$args['body'] = wp_json_encode( empty( $payload ) ? (object) array() : $payload );
+			}
+			$response = wp_remote_request( $url, $args );
 
 			if ( is_wp_error( $response ) ) {
 				/*
