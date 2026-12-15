@@ -33,6 +33,14 @@
   says so and nothing is sent or recorded; refund from the Tron wallet by hand.
 - A second payment on the other network after the order is paid is only seen when the order is checked again
   (no duplicate webhook yet).
+- Review 1 fixes: Tron refunds are prepared with the store wallet's TronLink signature (the API needs a
+  merchant token for push payments; none is stored), and a hand-sent refund can be pasted by transaction id.
+  Tron signups P2Flux never reported are kept and handed to a person ("Check again"), late activations settle
+  period 0 on the signup order, reconciliation never pays a period proven only by a later one, network-fee
+  waits stop at the period's end, a customer's failed Tron charges email them, late/short/unmatched USDT and
+  dual orders paid on Tron first are noted and kept from auto-cancel. Tron-only stores can sell native
+  subscriptions; Base-only checkout description and 1.4.0 strings unchanged; the Tron API filter is https on
+  an allow-list.
 - Vendored sdk-php is an unreleased feat/tron commit; a release needs sdk-php v0.17.0 (release-check refuses it).
 
 ## 1.4.0 - 2026-12-01

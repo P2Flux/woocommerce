@@ -381,16 +381,39 @@ The same plugin takes USDT on Tron next to USDC on Base. `P2Flux_WC_Networks` ho
   `subscription.created` webhook (no webhook, no Tron subscription).
 - **Period 0 is paid at signing.** A Tron subscription exists only after the customer paid its first period,
   so the charger settles period 0 from `status()` (`last_charged_period`) instead of charging it; the period
-  claim still lets it pay one order only. `subscription.charged` names its transaction later.
+  claim still lets it pay one order only. `subscription.charged` names its transaction later. The order that
+  activated the authorization (`activated_order`) always takes period 0, whatever the clock says, so a late
+  activation never charges it again. A setup signed in time but reported after it expired is still stored
+  (the salt binds it); a signed setup this order had replaced is noted and handed to a person, never dropped.
+- **Signups P2Flux does not report.** The signup order's `_p2flux_expires_at` is the setup's expiry; it is not
+  auto-cancelled until a day after, and then not at all: it is noted (`_p2flux_setup_unconfirmed`), listed in
+  the admin notice, and the P2Flux box offers "Check again". Only a core read can find a signed setup whose
+  webhook never came (see the open points in the review notes).
 - **Tron renewals.** Charged on the Tron API (no merchant_ref). There is no `recoverCharge`: reconciliation
   reads `status()`, and a charge that never landed is released for a new attempt after three looks - safe
-  because the contract collects a period once. Network-fee and relayer answers (`NETWORK_FEE_HIGH`,
-  `NETWORK_FEE_ABOVE_SIGNED_MAX`, `TOKEN_FEE_ENABLED`, `RELAYER_NOT_READY`, `RATE_LIMITED`) are a wait with
-  their own counter (`fee_wait`, at most a day), never a re-authorization or a customer email. These rules
-  apply only to results whose `network` is `tron`; Base decisions are unchanged.
-- **Refunds.** Tron intents are refunded on the Tron API through the same hosted refund page. A dual order paid
-  on Tron and Tron subscription payments cannot be refunded by the API yet: the box says so, nothing is
-  reserved or recorded.
+  because the contract collects a period once. The chain keeps only the last period collected, so a period is
+  settled only when it IS that one; a later one collected hands the order to a person. Network-fee and relayer
+  answers (`NETWORK_FEE_HIGH`, `NETWORK_FEE_ABOVE_SIGNED_MAX`, `TOKEN_FEE_ENABLED`, `RELAYER_NOT_READY`) are a
+  wait with their own counter (`fee_wait`): at most a day from the first wait and never past the end of the
+  period being collected, never a re-authorization or a customer email. `RATE_LIMITED` with
+  `CHARGE_FAILED_ON_CHAIN` / `CHARGE_FAILED_TWICE` is the customer's wallet: dunning, the customer is told; any
+  other `RATE_LIMITED` is transient. These rules apply only to results whose `network` is `tron`; Base
+  decisions are unchanged.
+- **Refunds.** A Tron one-time payment is a push payment (`p2t2`), which the Tron API refunds only for its
+  seller (a merchant token for the receiving wallet). The store keeps no token: the admin's browser has
+  TronLink sign the API's merchant-token message (`signMessageV2`, moves nothing), the store exchanges that
+  signature for a token for the one prepare call and forgets it, and the hosted refund page sends the USDT
+  from the merchant's wallet. A refund sent by hand can be pasted by its transaction id. Either way WooCommerce
+  records it only after `/v1/refunds/verify` says REFUNDED (`CONFIRMING` / `REFUND_CONFIRMING` waits). A dual
+  order paid on Tron and Tron subscription payments cannot be refunded by the API yet: the box says so,
+  nothing is reserved or recorded.
+- **USDT the store cannot settle by itself.** Push payments that came late, short or unmatched (`late`,
+  `underpaid`, `possible`) and a dual order whose first payment was on Tron while the Base API names only the
+  second are noted once, handed to a person, and kept from auto-cancel; the pay page says a person confirms it
+  (`review`). A Tron or dual order waits a day after its window (the API's late window) before WooCommerce may
+  cancel it.
+- **Tron API filter.** `p2flux_wc_tron_api_url` is used only for https (http only for localhost) on
+  api.p2flux.com, api-test.p2flux.com or the store's own Base API host: Tron calls carry capabilities.
 - **No restore, no hosted revoke on Tron.** My Account offers "Stop this subscription" (the store stops
   collecting) and says the wallet's USDT approval stays until the customer removes it.
 
