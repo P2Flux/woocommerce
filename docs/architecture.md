@@ -384,30 +384,44 @@ The same plugin takes USDT on Tron next to USDC on Base. `P2Flux_WC_Networks` ho
   claim still lets it pay one order only. `subscription.charged` names its transaction later. The order that
   activated the authorization (`activated_order`) always takes period 0, whatever the clock says, so a late
   activation never charges it again. A setup signed in time but reported after it expired is still stored
-  (the salt binds it); a signed setup this order had replaced is noted and handed to a person, never dropped.
+  (the salt binds it); a signed setup this order had replaced is noted and handed to a person, never dropped -
+  but only when its capability pays this store's Tron address the same amount every same period. A
+  `subscription.charged` for a subscription the store does not hold is answered 503 (sent again) only for
+  period 0 within a day of a pending setup's expiry; otherwise 200 and logged.
 - **Signups P2Flux does not report.** The signup order's `_p2flux_expires_at` is the setup's expiry; it is not
-  auto-cancelled until a day after, and then not at all: it is noted (`_p2flux_setup_unconfirmed`), listed in
-  the admin notice, and the P2Flux box offers "Check again". Only a core read can find a signed setup whose
-  webhook never came (see the open points in the review notes).
+  auto-cancelled until a day after; then it is noted (`_p2flux_setup_unconfirmed`), listed in the admin
+  notice, and the P2Flux box offers "Check again". A week after the expiry (`ABANDON_AFTER`) it is cancelled
+  with a note, by WooCommerce or by the hourly sweep, unless P2Flux reported money for it (an orphan setup, an
+  unsettled payment). The sweep gives these orders their own pass (oldest first), so they never take the 50
+  places of orders that can still be recovered. Only a core read can find a signed setup whose webhook never
+  came (see the open points in the review notes).
 - **Tron renewals.** Charged on the Tron API (no merchant_ref). There is no `recoverCharge`: reconciliation
   reads `status()`, and a charge that never landed is released for a new attempt after three looks - safe
   because the contract collects a period once. The chain keeps only the last period collected, so a period is
   settled only when it IS that one; a later one collected hands the order to a person. Network-fee and relayer
   answers (`NETWORK_FEE_HIGH`, `NETWORK_FEE_ABOVE_SIGNED_MAX`, `TOKEN_FEE_ENABLED`, `RELAYER_NOT_READY`) are a
-  wait with their own counter (`fee_wait`): at most a day from the first wait and never past the end of the
-  period being collected, never a re-authorization or a customer email. `RATE_LIMITED` with
+  wait with their own counter (`fee_wait`): at most a day from the first wait, the last retry at least 120 s
+  before the end of the period being collected, never a re-authorization or a customer email. `RATE_LIMITED` with
   `CHARGE_FAILED_ON_CHAIN` / `CHARGE_FAILED_TWICE` is the customer's wallet: dunning, the customer is told; any
   other `RATE_LIMITED` is transient. These rules apply only to results whose `network` is `tron`; Base
-  decisions are unchanged.
+  decisions are unchanged. A Tron renewal order is bound to the period it first tried (`_p2flux_charge_attempts`):
+  a retry that runs after that period ended sends nothing (`PERIOD_PASSED`), a person is told, and the next
+  renewal order collects the new period.
 - **Refunds.** A Tron one-time payment is a push payment (`p2t2`), which the Tron API refunds only for its
   seller (a merchant token for the receiving wallet). The store keeps no token: the admin's browser has
   TronLink sign the API's merchant-token message (`signMessageV2`, moves nothing), the store exchanges that
   signature for a token for the one prepare call and forgets it, and the hosted refund page sends the USDT
-  from the merchant's wallet. A refund sent by hand can be pasted by its transaction id. Either way WooCommerce
-  records it only after `/v1/refunds/verify` says REFUNDED (`CONFIRMING` / `REFUND_CONFIRMING` waits). A dual
+  from the merchant's wallet. The refund is reserved before the token is asked for. A refund sent by hand can be pasted by
+  its transaction id (also after a mismatch); a pasted id is only a question - nothing is written until P2Flux
+  says REFUNDED, and a definite refusal (`REFUND_TRANSACTION_MISMATCH`, `REFUND_RECORDED_ELSEWHERE`,
+  `TRANSACTION_REVERTED`, `REFUND_AMOUNT_INVALID`) is "not this order's refund". Either way WooCommerce records
+  it only after `/v1/refunds/verify` says REFUNDED (`CONFIRMING` / `REFUND_CONFIRMING` waits; the admin page
+  asks every 5 s for two minutes, then offers Re-check / Verify). A dual
   order paid on Tron and Tron subscription payments cannot be refunded by the API yet: the box says so,
   nothing is reserved or recorded.
-- **USDT the store cannot settle by itself.** Push payments that came late, short or unmatched (`late`,
+- **USDT the store cannot settle by itself.** A payment short while its window is still open is not a case
+  yet: the pay page asks for the rest (amount from the push status, to the order's address) and keeps checking.
+  Push payments that came late, short after the window, or unmatched (`late`,
   `underpaid`, `possible`) and a dual order whose first payment was on Tron while the Base API names only the
   second are noted once, handed to a person, and kept from auto-cancel; the pay page says a person confirms it
   (`review`). A Tron or dual order waits a day after its window (the API's late window) before WooCommerce may

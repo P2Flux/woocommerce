@@ -41,6 +41,13 @@
   dual orders paid on Tron first are noted and kept from auto-cancel. Tron-only stores can sell native
   subscriptions; Base-only checkout description and 1.4.0 strings unchanged; the Tron API filter is https on
   an allow-list.
+- Review 2 fixes: a Tron renewal never collects a later period than the one it first tried (a person is told)
+  and its last fee-wait retry runs two minutes before the period ends; a pasted refund id records nothing until
+  P2Flux confirms it, and a refusal says "not this order's refund"; the admin stops polling after two minutes;
+  a USDT payment short inside its window asks the buyer for the rest; the refund is reserved before the token
+  is asked for; a replaced setup is reported only for this store's address and terms; charged events of
+  unknown subscriptions stop being retried; unreported Tron signups are cancelled a week after expiry, and the
+  hourly sweep never lets them crowd out recoverable orders.
 - Vendored sdk-php is an unreleased feat/tron commit; a release needs sdk-php v0.17.0 (release-check refuses it).
 
 ## 1.4.0 - 2026-12-01
