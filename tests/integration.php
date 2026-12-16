@@ -546,6 +546,7 @@ foreach ( $GLOBALS['p2flux_test_orders'] as $order ) {
 }
 check( 'no order note contains a capability', ! $leaked );
 check( 'and the redactor removes one if it ever appears', '[p2s2 redacted] arrived' === P2Flux_WC_Logger::redact( 'p2s2.k1.body.mac arrived' ) );
+check( 'the redactor removes a Tron capability, setup and merchant token too', '[p2ts1 redacted] [p2tsetup1 redacted] [p2m1 redacted]' === P2Flux_WC_Logger::redact( 'p2ts1.k1.body.mac p2tsetup1.k1.b.m p2m1.k1.b.m' ) );
 
 echo "\nthe sponsored setting does not reach recurring payments\n";
 $ever = $GLOBALS['p2flux_test_ever'];

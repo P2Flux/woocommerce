@@ -24,7 +24,7 @@ class P2Flux_WC_Logger {
 	 * All of them, not just the dangerous one: an intent or a refund token in a log is a smaller
 	 * problem than a capability, and there is no reason to publish either.
 	 */
-	const PREFIXES = array( 'p2s2', 'p2setup2', 'p2f1', 'p2paid1', 'p2refund1', 'p2cancel1', 'p2approve1', 'p2fwc1' );
+	const PREFIXES = array( 'p2s2', 'p2setup2', 'p2f1', 'p2paid1', 'p2refund1', 'p2cancel1', 'p2approve1', 'p2fwc1', 'p2ts1', 'p2tsetup1', 'p2t1', 'p2t2', 'p2trefund1', 'p2m1', 'p2lm1' );
 
 	/**
 	 * Replace any token in a string with a marker naming only its kind.
