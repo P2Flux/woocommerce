@@ -1,6 +1,6 @@
 # Vendored: p2flux/sdk-php
 
-Source: https://github.com/P2Flux/sdk-php UNRELEASED `feat/tron` (commit `992fd02a2851917a6e3580fe810bcd7266104d33`), copied by
+Source: https://github.com/P2Flux/sdk-php UNRELEASED `feat/tron` (commit `4842a31627e7880810fb4b718c79da15689880fb`), copied by
 `dev/vendor-sdk.sh --unreleased` from the commit itself, not from a working tree. NOT A RELEASE: re-vendor
 from the SDK release tag before building a release (dev/release-check.sh refuses this copy).
 

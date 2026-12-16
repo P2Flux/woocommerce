@@ -155,9 +155,9 @@ final class P2FluxClient
         'TRON_NOT_CONFIGURED' => 'INVALID_REQUEST',
         // A custom transport that would drop what a Tron call needs (the headers, the GET method): fix the transport.
         'TRANSPORT_TOO_OLD' => 'INVALID_REQUEST',
-        // As the APIs map them: wait for the payment's open refund (refundInProgress() reads its terms); a direct Tron
-        // setup makes one subscription only, also after it ended (`reason`: none, SETUP_RESERVED, FIRST_PAYMENT_SEEN,
-        // RESERVATION_LAPSED).
+        // As the APIs map them: wait for the payment's open refund (refundInProgress() reads its terms); a direct setup
+        // makes one subscription only (Base `reason` SETUP_USED_BY_OTHER_WALLET: make a new setup; Tron, also after it
+        // ended: none, SETUP_RESERVED, FIRST_PAYMENT_SEEN, RESERVATION_LAPSED).
         'REFUND_IN_PROGRESS' => 'WAIT',
         'SETUP_ALREADY_USED' => 'INVALID_REQUEST',
     ];
@@ -648,6 +648,11 @@ final class P2FluxClient
      * checkout page and collected the signature there. The returned `subscription` is the ONE
      * thing your system stores per subscription - treat it like a credential: encrypted at rest,
      * never in a URL, never in a log.
+     *
+     * One wallet per setup (APIs from Dec 2026, setups made by createSubscription() from then on): the first wallet
+     * that signs takes the setup; the same wallet again gets the same subscription (safe to retry). Another wallet
+     * gets SETUP_ALREADY_USED (action INVALID_REQUEST, `raw['reason']` SETUP_USED_BY_OTHER_WALLET): make a NEW setup
+     * for it - never a second charge for an order that is already paid. Subscription links are not affected.
      *
      * @param array<string,string>|null $sponsorship For a customer with no native currency: the
      *        `quote`, `permit_signature`, `network_fee_signature` and optional `permit_nonce` they
@@ -1780,7 +1785,7 @@ final class P2FluxClient
                 'duplicate_of' => strtolower($data['duplicate_of']),
                 'payer' => $tron ? (string) ($data['payer'] ?? '') : strtolower((string) ($data['payer'] ?? '')),
                 'network' => $tron ? 'tron' : 'base',
-            ];
+            ] + (is_array($data['duplicate'] ?? null) ? ['duplicate' => $data['duplicate']] : []);
         }
         // The reference is the API's own token: what IT says the terms are is what a charge will collect.
         try {
