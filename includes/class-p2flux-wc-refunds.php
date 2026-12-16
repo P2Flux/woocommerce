@@ -35,6 +35,9 @@ class P2Flux_WC_Refunds {
 	/** A transfer was sent that P2Flux could not match. Needs a human. */
 	const MISMATCH = 'mismatch';
 
+	/** Tron refusals that say a transfer is not this order's refund - definite, asking again changes nothing. */
+	const NOT_THIS_REFUND = array( 'REFUND_TRANSACTION_MISMATCH', 'REFUND_RECORDED_ELSEWHERE', 'TRANSACTION_REVERTED', 'REFUND_AMOUNT_INVALID' );
+
 	/** How long a reservation with no transaction stays claimed. */
 	const RESERVATION_TTL = 1200;
 
@@ -80,19 +83,26 @@ class P2Flux_WC_Refunds {
 			return new WP_Error( 'p2flux_amount', __( 'The amount this order paid in USDC is not recorded, so it cannot be refunded automatically.', 'p2flux-for-woocommerce' ) );
 		}
 		$tron_refund = 0 === strpos( (string) ( $original['intent'] ?? '' ), 'p2t' );
-		$extra       = array();
-		if ( self::needs_wallet( $original ) ) {
+		$wallet      = self::needs_wallet( $original );
+		$problem     = $wallet ? self::proof_problem( $order, $proof ) : null;
+		if ( null !== $problem ) {
+			return $problem;
+		}
+
+		// Reserve first. Preparing terms (and, on Tron, getting the token) are network calls, and a second
+		// click during them would otherwise produce a second perfectly valid refund token.
+		self::set_state( $order, self::RESERVED, array( 'units' => $amount ) );
+
+		$extra = array();
+		if ( $wallet ) {
 			$token = self::merchant_token( $order, $proof );
 			if ( is_wp_error( $token ) ) {
+				self::clear( $order );
 				return $token;
 			}
 			// For this client only: never stored, never logged.
 			$extra = array( 'merchantToken' => $token );
 		}
-
-		// Reserve first. Preparing terms is a network call, and a second click during it would
-		// otherwise produce a second perfectly valid refund token.
-		self::set_state( $order, self::RESERVED, array( 'units' => $amount ) );
 
 		$client = P2Flux_WC_Client::for_object( $order, $extra );
 		unset( $extra, $token );
@@ -184,13 +194,13 @@ class P2Flux_WC_Refunds {
 	}
 
 	/**
-	 * A merchant token for the wallet this order was paid to, from the merchant's signature. For one request.
+	 * Why a wallet proof cannot be used, before any call: no signature, another wallet, too old, malformed.
 	 *
 	 * @param WC_Order $order Order.
 	 * @param array    $proof wallet, signature, issued_at.
-	 * @return string|WP_Error
+	 * @return WP_Error|null
 	 */
-	private static function merchant_token( $order, array $proof ) {
+	private static function proof_problem( $order, array $proof ) {
 		$wallet    = (string) ( $proof['wallet'] ?? '' );
 		$signature = (string) ( $proof['signature'] ?? '' );
 		$issued    = (int) ( $proof['issued_at'] ?? 0 );
@@ -201,6 +211,21 @@ class P2Flux_WC_Refunds {
 		if ( $wallet !== (string) $order->get_meta( '_p2flux_recipient' ) || abs( time() - $issued ) > self::PROOF_TTL || 1 !== preg_match( '/^(0x)?[0-9a-fA-F]{130}$/D', $signature ) ) {
 			return new WP_Error( 'p2flux_tron_wallet', __( 'That signature is not from the Tron wallet this order was paid to, or it is too old. Nothing was sent; sign again.', 'p2flux-for-woocommerce' ) );
 		}
+
+		return null;
+	}
+
+	/**
+	 * A merchant token for the wallet this order was paid to, from the merchant's signature. For one request.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param array    $proof wallet, signature, issued_at.
+	 * @return string|WP_Error
+	 */
+	private static function merchant_token( $order, array $proof ) {
+		$wallet    = (string) ( $proof['wallet'] ?? '' );
+		$signature = (string) ( $proof['signature'] ?? '' );
+		$issued    = (int) ( $proof['issued_at'] ?? 0 );
 		try {
 			$issued_token = P2Flux_WC_Client::for_object( $order )->createMerchantToken(
 				array(
@@ -227,11 +252,17 @@ class P2Flux_WC_Refunds {
 	 * becomes a WooCommerce refund. A store that books the refund first and verifies later has a
 	 * refunded order and, sometimes, no refund.
 	 *
-	 * @param WC_Order $order Order.
-	 * @param string   $hash  Refund transaction, or '' to re-check the stored one.
+	 * A transaction id the merchant PASTED (a Tron refund sent by hand) is only a question: nothing is written
+	 * until P2Flux says REFUNDED, and a definite "not this refund" leaves the order as it was (review 2 M2) - a
+	 * typo must never lock the order's refund.
+	 *
+	 * @param WC_Order $order  Order.
+	 * @param string   $hash   Refund transaction, or '' to re-check the stored one.
+	 * @param bool     $pasted Typed in by the merchant, not reported by the refund page.
 	 * @return array<string,mixed>|WP_Error
 	 */
-	public static function verify( $order, $hash = '' ) {
+	public static function verify( $order, $hash = '', $pasted = false ) {
+		$pasted = $pasted && '' !== $hash;
 		$state = self::state( $order );
 		$hash  = '' !== $hash ? $hash : (string) $state['refund_tx_hash'];
 		// Tron's refund page reports its transaction without 0x; it is kept in the 0x form like every other.
@@ -256,14 +287,29 @@ class P2Flux_WC_Refunds {
 
 		// Remember the hash before verifying: if this request dies, the "Re-check" button needs to
 		// know which transfer to ask about rather than offering to send another.
-		self::set_state( $order, self::SENT, array( 'refund_tx_hash' => $hash, 'units' => (int) $state['units'] ) );
+		if ( ! $pasted ) {
+			self::set_state( $order, self::SENT, array( 'refund_tx_hash' => $hash, 'units' => (int) $state['units'] ) );
+		}
 
 		$client = P2Flux_WC_Client::for_object( $order );
 		$units  = (int) $state['units'] > 0 ? (int) $state['units'] : (int) $order->get_meta( '_p2flux_paid_units' );
+		$tron   = P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_order( $order );
 
 		try {
 			$verdict = $client->verifyRefund( $original, (string) $units, $hash );
 		} catch ( \Exception $e ) {
+			$code = $e instanceof \P2FluxWC\Vendor\P2Flux\P2FluxException ? $e->status : '';
+			if ( $tron && in_array( $code, self::NOT_THIS_REFUND, true ) ) {
+				if ( $pasted ) {
+					return new WP_Error( 'p2flux_not_this_refund', __( 'That transaction is not this order’s refund (another amount, another payment, or it failed). Nothing was recorded. Check the transaction id.', 'p2flux-for-woocommerce' ) );
+				}
+
+				return self::mismatch( $order, $hash, $units, $code );
+			}
+			if ( $pasted ) {
+				return new WP_Error( 'p2flux_unavailable', __( 'P2Flux could not check that transaction right now. Nothing was recorded; try again in a moment.', 'p2flux-for-woocommerce' ) );
+			}
+
 			return new WP_Error( 'p2flux_unavailable', __( 'P2Flux could not confirm this refund yet. The transfer has been recorded; use Re-check in a moment.', 'p2flux-for-woocommerce' ) );
 		}
 
@@ -277,18 +323,11 @@ class P2Flux_WC_Refunds {
 			);
 		}
 
+		if ( 'REFUNDED' !== $status && $pasted ) {
+			return new WP_Error( 'p2flux_not_this_refund', __( 'That transaction is not this order’s refund (another amount, another payment, or it failed). Nothing was recorded. Check the transaction id.', 'p2flux-for-woocommerce' ) );
+		}
 		if ( 'REFUNDED' !== $status ) {
-			self::set_state( $order, self::MISMATCH, array( 'refund_tx_hash' => $hash, 'units' => $units ) );
-			$order->add_order_note(
-				sprintf(
-					/* translators: 1: protocol error code. */
-					__( 'P2Flux could not match this refund transfer to the original payment (%s). It has NOT been recorded as a refund.', 'p2flux-for-woocommerce' ),
-					'' !== $code ? $code : 'UNKNOWN'
-				)
-			);
-			$order->save();
-
-			return new WP_Error( 'p2flux_mismatch', __( 'That transfer does not match the original payment. Nothing was recorded.', 'p2flux-for-woocommerce' ) );
+			return self::mismatch( $order, $hash, $units, $code );
 		}
 
 		// Verified. Book it exactly once: a second verification of the same transfer - two admins,
@@ -333,6 +372,29 @@ class P2Flux_WC_Refunds {
 			'status'  => false === $booked ? 'confirming' : self::REFUNDED,
 			'tx_hash' => $hash,
 		);
+	}
+
+	/**
+	 * A transfer P2Flux could not match to the payment: kept for a person, never recorded as a refund.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param string   $hash  The transfer.
+	 * @param int      $units Refund amount.
+	 * @param string   $code  Protocol code.
+	 * @return WP_Error
+	 */
+	private static function mismatch( $order, $hash, $units, $code ) {
+		self::set_state( $order, self::MISMATCH, array( 'refund_tx_hash' => $hash, 'units' => $units ) );
+		$order->add_order_note(
+			sprintf(
+				/* translators: 1: protocol error code. */
+				__( 'P2Flux could not match this refund transfer to the original payment (%s). It has NOT been recorded as a refund.', 'p2flux-for-woocommerce' ),
+				'' !== $code ? $code : 'UNKNOWN'
+			)
+		);
+		$order->save();
+
+		return new WP_Error( 'p2flux_mismatch', __( 'That transfer does not match the original payment. Nothing was recorded.', 'p2flux-for-woocommerce' ) );
 	}
 
 	/**

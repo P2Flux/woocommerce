@@ -147,6 +147,10 @@ class P2Flux_WC_Ajax {
 				continue;
 			}
 
+			// Part paid, window open: the buyer is asked for the rest, nothing is flagged yet.
+			if ( P2Flux_WC_Payments::tron_short( $order, $found ) ) {
+				wp_send_json_success( self::short_answer( $client, $order, $intent['intent'] ) );
+			}
 			// Paid, but not in a way the store can settle by itself: a person decides, the page stops waiting.
 			if ( ( ! empty( $found['found'] ) && empty( $found['valid'] ) && P2Flux_WC_Payments::other_network( $order, $intent['intent'], $found ) )
 				|| P2Flux_WC_Payments::tron_unsettled( $order, $found ) ) {
@@ -173,6 +177,35 @@ class P2Flux_WC_Ajax {
 		}
 
 		wp_send_json_success( array( 'status' => 'not_found' ) );
+	}
+
+	/**
+	 * What is still missing from a part-paid Tron order, and where it goes: the order's own USDT address.
+	 *
+	 * @param \P2FluxWC\Vendor\P2Flux\P2FluxClient $client Client.
+	 * @param WC_Order                              $order  Order.
+	 * @param string                                $intent The intent part-paid.
+	 * @return array<string,string>
+	 */
+	private static function short_answer( $client, $order, $intent ) {
+		$answer = array(
+			'status' => 'underpaid',
+			'to'     => (string) $order->get_meta( '_p2flux_recipient' ),
+		);
+		try {
+			$state = $client->exchangePaymentStatus( $intent );
+			if ( isset( $state['missing'] ) && is_string( $state['missing'] ) && 1 === preg_match( '/^\d+(\.\d+)?$/D', $state['missing'] ) ) {
+				$answer['missing'] = $state['missing'];
+			}
+			// The address P2Flux watches wins, when it names one (it is the order's own).
+			if ( isset( $state['to'] ) && P2Flux_WC_Networks::valid_tron_address( $state['to'] ) ) {
+				$answer['to'] = (string) $state['to'];
+			}
+		} catch ( \Exception $e ) {
+			unset( $e ); // Without the amount the page still asks for the rest.
+		}
+
+		return $answer;
 	}
 
 	/**
@@ -358,7 +391,9 @@ class P2Flux_WC_Ajax {
 			wp_send_json_error( array( 'message' => __( 'That is not a transaction hash.', 'p2flux-for-woocommerce' ) ), 400 );
 		}
 
-		$result = P2Flux_WC_Refunds::verify( $order, $hash );
+		// Typed in by the merchant (Tron "Verify refund"): a question, never written before P2Flux confirms it.
+		$pasted = ! empty( $_POST['pasted'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- the nonce was checked in admin_order() before this runs.
+		$result = P2Flux_WC_Refunds::verify( $order, $hash, $pasted );
 		if ( is_wp_error( $result ) ) {
 			wp_send_json_error( array( 'message' => $result->get_error_message() ), 400 );
 		}

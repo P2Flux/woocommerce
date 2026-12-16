@@ -321,6 +321,9 @@
 						window.clearInterval( timer );
 						review();
 					}
+					if ( 'underpaid' === result.status ) {
+						short( result );
+					}
 				} )
 				.catch( function () {} );
 		}, 12000 );
@@ -332,6 +335,16 @@
 		transactionKnown();
 		paymentMayExist();
 		say( config.i18n.review, 'warn' );
+	}
+
+	/*
+	 * Part of a USDT payment arrived and the window is still open: ask for the rest, to the same address. The
+	 * pay button stays off (it would send the whole amount again); the page keeps checking.
+	 */
+	function short( result ) {
+		paymentMayExist();
+		var text = result.missing ? config.i18n.sendRest.replace( '%1$s', result.missing ) : config.i18n.sendRestNoAmount;
+		say( text.replace( '%2$s', result.to || '' ), 'warn' );
 	}
 
 	function hostedUrl() {
@@ -474,6 +487,9 @@
 				if ( 'review' === result.status ) {
 					review();
 				}
+				if ( 'underpaid' === result.status ) {
+					short( result );
+				}
 			} )
 			.catch( function () {} );
 	}
@@ -497,6 +513,8 @@
 					}
 					if ( 'review' === result.status ) {
 						review();
+					} else if ( 'underpaid' === result.status ) {
+						short( result );
 					} else if ( 'wait' === result.status ) {
 						say( config.i18n.wait, 'warn' );
 					} else {

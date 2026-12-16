@@ -194,6 +194,11 @@ class P2Flux_WC_Admin {
 				(int) $order->get_id(),
 				esc_html__( 'Re-check refund', 'p2flux-for-woocommerce' )
 			);
+			if ( P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_order( $order ) ) {
+				// Tron: the right transfer can still be named, whatever was reported before (review 2 M2).
+				echo '<p class="p2flux-box__status" id="p2flux-refund-status" role="status" aria-live="polite"></p>';
+				self::render_paste( $order );
+			}
 			echo '</div>';
 			return;
 		}
@@ -216,6 +221,18 @@ class P2Flux_WC_Admin {
 			esc_html__( 'Refund in USDT', 'p2flux-for-woocommerce' )
 		);
 		echo '<p class="p2flux-box__status" id="p2flux-refund-status" role="status" aria-live="polite"></p>';
+		self::render_paste( $order );
+		echo '</div>';
+	}
+
+	/**
+	 * Tron: "Verify refund" for a transfer sent from the wallet by hand. A question only: nothing is recorded
+	 * until P2Flux confirms it.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return void
+	 */
+	private static function render_paste( $order ) {
 		// Already refunded from the wallet by hand: P2Flux checks the transfer on chain before anything is recorded.
 		printf(
 			'<p class="p2flux-box__note">%s</p><p class="p2flux-box__actions"><input type="text" id="p2flux-refund-tx" class="widefat" autocomplete="off" spellcheck="false" aria-label="%s" placeholder="%s" /> <button type="button" class="button" id="p2flux-refund-paste" data-order="%d">%s</button></p>',
@@ -225,7 +242,6 @@ class P2Flux_WC_Admin {
 			(int) $order->get_id(),
 			esc_html__( 'Verify refund', 'p2flux-for-woocommerce' )
 		);
-		echo '</div>';
 	}
 
 	/**
@@ -262,6 +278,7 @@ class P2Flux_WC_Admin {
 						'signing'    => __( 'Sign in TronLink that this is your wallet (this moves nothing)…', 'p2flux-for-woocommerce' ),
 						'notSigned'  => __( 'The signature was not given. Nothing was sent.', 'p2flux-for-woocommerce' ),
 						'checking'   => __( 'Checking…', 'p2flux-for-woocommerce' ),
+						'notSeen'    => __( 'P2Flux has not seen that refund on chain yet. Nothing was recorded. Check the transaction id, then try again in a few minutes.', 'p2flux-for-woocommerce' ),
 					),
 				)
 			) . ';',

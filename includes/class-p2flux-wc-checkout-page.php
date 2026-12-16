@@ -381,6 +381,10 @@ class P2Flux_WC_Checkout_Page {
 				'checking'   => __( 'Looking for your payment on the blockchain…', 'p2flux-for-woocommerce' ),
 				'notFound'   => __( 'No payment has arrived yet. If you have just confirmed one, wait a moment and check again.', 'p2flux-for-woocommerce' ),
 				'review'     => __( 'A payment for this order has arrived, and the store confirms it by hand. Do not pay again; the store will be in touch.', 'p2flux-for-woocommerce' ),
+				/* translators: 1: USDT amount still missing, 2: Tron address. */
+				'sendRest'   => __( 'Part of your payment arrived, but not all of it. Send the rest (%1$s USDT) to %2$s before the payment window closes. Do not send the full amount again.', 'p2flux-for-woocommerce' ),
+				/* translators: %2$s: Tron address. */
+				'sendRestNoAmount' => __( 'Part of your payment arrived, but not all of it. Send the rest to %2$s before the payment window closes. Do not send the full amount again.', 'p2flux-for-woocommerce' ),
 				'wait'       => __( 'Checked a moment ago. Please wait a few seconds and check again.', 'p2flux-for-woocommerce' ),
 				'stillConfirming' => __( 'Your payment is still being confirmed. Use the button below to check again — do not pay a second time.', 'p2flux-for-woocommerce' ),
 				'failed'     => __( 'That payment could not be completed. Nothing was taken from your wallet.', 'p2flux-for-woocommerce' ),

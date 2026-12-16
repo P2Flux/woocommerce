@@ -141,7 +141,7 @@
 			if ( refund ) {
 				refund.disabled = true;
 			}
-			verify( paste.getAttribute( 'data-order' ), tx );
+			verify( paste.getAttribute( 'data-order' ), tx, true );
 		} );
 	}
 
@@ -174,10 +174,37 @@
 		} );
 	}
 
-	function verify( orderId, txHash ) {
-		say( config.i18n.confirming );
+	/*
+	 * Asked every 5 seconds for about two minutes (a Tron refund is final in about one), then the page stops
+	 * and says so: Re-check or Verify asks again. Never an endless loop on an id that does not exist.
+	 */
+	var MAX_TRIES = 24;
 
-		post( 'p2flux_refund_verify', { order_id: orderId, refund_tx_hash: txHash || '' } )
+	// A pasted id that was not the refund changed nothing, so sending one stays possible too.
+	function settledButtons( pasted ) {
+		[ 'p2flux-refund-paste', 'p2flux-refund-recheck', pasted ? 'p2flux-refund' : '' ].forEach( function ( id ) {
+			var button = document.getElementById( id );
+			if ( button ) {
+				button.disabled = false;
+			}
+		} );
+	}
+
+	function verify( orderId, txHash, pasted, tries ) {
+		tries = tries || 0;
+		if ( tries >= MAX_TRIES ) {
+			say( config.i18n.notSeen );
+			settledButtons( pasted );
+			return;
+		}
+		say( config.i18n.confirming );
+		var again = function ( delay ) {
+			window.setTimeout( function () {
+				verify( orderId, txHash, pasted, tries + 1 );
+			}, delay );
+		};
+
+		post( 'p2flux_refund_verify', { order_id: orderId, refund_tx_hash: txHash || '', pasted: pasted ? '1' : '' } )
 			.then( function ( response ) {
 				if ( response && response.success && 'refunded' === response.data.status ) {
 					say( config.i18n.refunded );
@@ -185,24 +212,22 @@
 					return;
 				}
 				if ( response && response.success && 'confirming' === response.data.status ) {
-					window.setTimeout( function () {
-						verify( orderId, txHash );
-					}, 5000 );
+					again( 5000 );
 					return;
 				}
 
 				say( response && response.data ? response.data.message : '' );
+				settledButtons( pasted );
 			} )
 			.catch( function () {
-				window.setTimeout( function () {
-					verify( orderId, txHash );
-				}, 10000 );
+				again( 10000 );
 			} );
 	}
 
 	var recheck = document.getElementById( 'p2flux-refund-recheck' );
 	if ( recheck ) {
 		recheck.addEventListener( 'click', function () {
+			recheck.disabled = true;
 			verify( recheck.getAttribute( 'data-order' ), '' );
 		} );
 	}

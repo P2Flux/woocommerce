@@ -416,7 +416,7 @@ class P2Flux_WC_Payments {
 	 */
 	public static function tron_unsettled( $order, array $found ) {
 		$state = (string) ( $found['order_status'] ?? '' );
-		if ( ! empty( $found['valid'] ) || ! in_array( $state, array( 'late', 'underpaid', 'possible' ), true ) ) {
+		if ( ! empty( $found['valid'] ) || ! in_array( $state, array( 'late', 'underpaid', 'possible' ), true ) || self::tron_short( $order, $found ) ) {
 			return false;
 		}
 		if ( $state === (string) $order->get_meta( '_p2flux_tron_unsettled' ) ) {
@@ -432,6 +432,19 @@ class P2Flux_WC_Payments {
 		P2Flux_WC_Jobs::needs_attention( $order, $notes[ $state ] );
 
 		return true;
+	}
+
+	/**
+	 * Part of a Tron payment arrived and the payment window is still open (review 2 M3): the buyer can send the
+	 * rest, so nothing is flagged yet. Only after the window closes is `underpaid` a case for a person.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param array    $found The recovery answer.
+	 * @return bool
+	 */
+	public static function tron_short( $order, array $found ) {
+		return empty( $found['valid'] ) && 'underpaid' === (string) ( $found['order_status'] ?? '' )
+			&& time() < (int) $order->get_meta( '_p2flux_expires_at' );
 	}
 
 	/**
