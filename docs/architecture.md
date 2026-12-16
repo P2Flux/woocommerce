@@ -417,8 +417,12 @@ The same plugin takes USDT on Tron next to USDC on Base. `P2Flux_WC_Networks` ho
   `TRANSACTION_REVERTED`, `REFUND_AMOUNT_INVALID`) is "not this order's refund". Either way WooCommerce records
   it only after `/v1/refunds/verify` says REFUNDED (`CONFIRMING` / `REFUND_CONFIRMING` waits; the admin page
   asks every 5 s for two minutes, then offers Re-check / Verify). A dual
-  order paid on Tron and Tron subscription payments cannot be refunded by the API yet: the box says so,
-  nothing is reserved or recorded.
+  order paid on Tron is refunded through the Base API by its `refund_reference` (`tron:<id>`, stored from the
+  answer as `_p2flux_refund_reference`, else built from the Tron id), with the Tron wallet's token (the wallet is
+  the Base intent's `tron_recipient`). Tron subscription payments cannot be refunded by the API (a parity gap
+  with Base): the box says so, nothing is reserved or recorded. P2Flux keeps one open refund per payment:
+  `REFUND_IN_PROGRESS` is shown with its terms (amount, reserved, expiry, a transfer already seen) and the
+  store's own reservation is released - never prepared around.
 - **USDT the store cannot settle by itself.** A payment short while its window is still open is not a case
   yet: the pay page asks for the rest (amount from the push status, to the order's address) and keeps checking.
   Push payments that came late, short after the window, or unmatched (`late`,
@@ -431,3 +435,43 @@ The same plugin takes USDT on Tron next to USDC on Base. `P2Flux_WC_Networks` ho
 - **No restore, no hosted revoke on Tron.** My Account offers "Stop this subscription" (the store stops
   collecting) and says the wallet's USDT approval stays until the customer removes it.
 
+## Duplicate payments (backend items B, E, H)
+
+P2Flux counts one payment per order: the first final one, on either network of a dual order. Every other one is
+listed in verify/recover answers as `duplicates`, each with its `refund_reference` (`base:0x<hash>` or
+`tron:<id>`; none for a coin change). `P2Flux_WC_Payments::observe()` hands every answer to
+`P2Flux_WC_Duplicates::record()` wherever answers are read (verify, the pay page's check, recovery, the mode
+switch); an answer without the list (any Base-only order) writes nothing.
+
+- **Never a sale.** A duplicate is stored in `_p2flux_duplicates` (JSON, keyed by its reference; `sub:<id>` for a
+  duplicate subscription, `manual:<network>:<tx>` without a reference), once, under the lock `dup-<order>`. The
+  order's status, totals, `payment_complete()` and WooCommerce refunds are never touched. `_p2flux_duplicate_due`
+  is 1 while one is not refunded; the box and an admin notice (only on stores that take USDT) say "Duplicate
+  payment received - refund due". The order's own payment is never its own duplicate (reference or transaction).
+- **Opt-in webhook.** A dual order on a store P2Flux can reach is created with `notify_url` (the store's webhook
+  address for that order) and `notify_duplicates: true`; the ledger records `notify_duplicates` when the API
+  echoes it. `P2Flux_WC_Webhook::route()` sends a payment event to `payment_event()` only for such an intent:
+  `payment.duplicate` goes through the SDK's `handleNotification()` (recover must list that transaction;
+  `duplicates_incomplete` = 503, sent again), `payment.paid` only wakes the order's recovery. An API refusing the
+  opt-in still gets the payment, without it.
+- **Refund per duplicate.** "Refund duplicate" reserves that duplicate, prepares by `['intent', 'refund_reference']`
+  for its own received amount (a `tron:` one with the Tron wallet's TronLink signature), opens the hosted page,
+  and `/v1/refunds/verify` by the same reference records it on the duplicate only. Same rules as the order's
+  refund: a transfer that exists is only re-checked; anything but REFUNDED is a MISMATCH for a person.
+- **Duplicate Tron subscription (H).** `subscription.created` / `subscription.charged` with `duplicate_of`
+  (P2Flux's signed word) never reach `apply()`: recorded with the duplicate's transaction, what the merchant
+  received (`net`), the payer and the original's transaction; never stored, never charged (P2Flux refuses it
+  too: `PERMISSION_REVOKED` / `DUPLICATE_SETUP_USE`, a note of its own). Tron has no API refund for subscription
+  payments, so the merchant sends it back by hand and records its transaction ("Record refund", noted as not
+  checked by P2Flux) - no refund architecture was added for it.
+- **Setup outcome (D).** `P2Flux_WC_Jobs::setup_outcome()` asks `subscriptionBySetup()` with the pending setup
+  token (no merchant token). Used before an unreported signup is cancelled (a PAID one is never cancelled; a read
+  that fails transiently cancels nothing that round), by "Check again", and before a new Tron setup replaces an
+  earlier one (`may_replace_tron_setup()`: never while the earlier one is paid - it would charge twice; a
+  wallet switch before paying is allowed). A paid-but-unreported signup is flagged (`_p2flux_setup_paid`) and
+  "Request the details again" has the store's Tron wallet sign for `redeliverSubscriptionCreated()`: the same
+  `subscription.created` arrives and activates through the usual door.
+- **Payment window (G).** A Tron answer with `window` open/closed and a later `expires_at` moves the order's
+  `_p2flux_expires_at` (a part payment extends it); `not_started` invents none, and it never shortens.
+- **Not here.** Base item H (single-use Base setups) is still being built in core: a TODO in the gateway, no
+  Base request changes. Payment links are not used by this plugin, so item C needs nothing here.
