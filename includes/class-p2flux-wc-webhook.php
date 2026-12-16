@@ -376,7 +376,16 @@ class P2Flux_WC_Webhook {
 		}
 		if ( $pending && null !== $salt && '' !== (string) ( $pending['salt'] ?? '' ) && ! hash_equals( (string) $pending['salt'], $salt ) ) {
 			// Signed by P2Flux, but for another setup (an older one of this order, or somebody else's): nothing
-			// to store, and no reason to ask the API about it.
+			// to store, and no reason to ask the API about it. Said in the log (never the capability): on Base this is
+			// a wallet that signed a setup the pay page replaced (item H). The store never charges it.
+			P2Flux_WC_Logger::error(
+				'subscription event for an earlier setup of this order ignored (setup replaced): not stored, never charged by the store; the customer can revoke that approval in their wallet',
+				array(
+					'order'        => $order->get_id(),
+					'subscription' => P2Flux_WC_Subscriptions::ref( $subscription ),
+					'reason'       => 'salt mismatch',
+				)
+			);
 			return 200;
 		}
 		if ( $pending || 0 === strpos( (string) $capability, 'p2ts' ) ) {

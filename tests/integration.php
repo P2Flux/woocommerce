@@ -502,6 +502,12 @@ check( 'a pending setup from 1.3.1 (no reuse_until) is still accepted, but never
 $made = count( p2flux_test_calls( '/v1/subscriptions' ) );
 $sent = account( 'reauth', $subscription );
 check( 'a setup inside its signing window is offered again, not made again', 'p2setup2.new' === $sent['data']['token'] && $made === count( p2flux_test_calls( '/v1/subscriptions' ) ) );
+p2flux_test_respond( '/v1/subscriptions', array( 'setup_token' => 'p2setup2.fresh', 'salt' => '0x5f', 'expires_at' => time() + 86400, 'checkout_valid_until' => time() + 900 ) );
+$sent = account( 'reauth', $subscription, array( 'fresh' => '1' ) );
+check( 'Base item H (review 45 L2): after a closed wallet window (fresh) a new re-authorization setup is made', 'p2setup2.fresh' === $sent['data']['token'] && $made + 1 === count( p2flux_test_calls( '/v1/subscriptions' ) ) );
+p2flux_test_respond( '/v1/subscriptions', array( 'setup_token' => 'p2setup2.again', 'salt' => '0x60', 'expires_at' => time() + 86400, 'checkout_valid_until' => time() + 900 ) );
+$sent = account( 'reauth', $subscription, array( 'fresh' => '1' ) );
+check( '...but at most one every 10 seconds: within it the open one is offered again', 'p2setup2.fresh' === $sent['data']['token'] && $made + 1 === count( p2flux_test_calls( '/v1/subscriptions' ) ) );
 
 echo "\nre-authorization while another request holds the subscription lock: pending, not failed\n";
 list( $subscription, $renewal ) = scenario( 170, 'auth-busy' );

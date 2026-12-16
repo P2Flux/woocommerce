@@ -552,8 +552,13 @@ class P2Flux_WC_Jobs {
 		if ( P2Flux_WC_Auth_History::active( $subscription ) ) {
 			return 'collect';
 		}
-		if ( $order->is_paid() ) {
+		if ( P2Flux_WC_Charger::settled( $order ) ) {
 			return new WP_Error( 'p2flux_paid', __( 'This order is already paid. Do not pay again.', 'p2flux-for-woocommerce' ) );
+		}
+		// What the charger would refuse is never offered a new signature: a cancelled order or subscription, another method.
+		if ( ! $order->needs_payment() || 'p2flux' !== $order->get_payment_method()
+			|| true !== P2Flux_WC_Collection::may_charge( $subscription->get_status(), P2Flux_WC_Collection::get( $subscription ) ) ) {
+			return new WP_Error( 'p2flux_closed', __( 'This order can no longer be paid here. Please start again from the checkout.', 'p2flux-for-woocommerce' ) );
 		}
 		$pending = P2Flux_WC_Auth_History::pending( $subscription, true );
 

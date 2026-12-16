@@ -33,6 +33,8 @@ if ( function_exists( 'wc_get_orders' ) ) {
 		delete_transient( 'p2flux_wc_mode_' . (int) $p2flux_wc_order_id );
 		delete_transient( 'p2flux_wc_verify_' . (int) $p2flux_wc_order_id );
 		delete_transient( 'p2flux_wc_check_' . (int) $p2flux_wc_order_id );
+		delete_transient( 'p2flux_wc_setup_' . (int) $p2flux_wc_order_id );
+		// The My Account re-authorization spacing (10 s) is keyed by subscription id and simply expires.
 	}
 }
 

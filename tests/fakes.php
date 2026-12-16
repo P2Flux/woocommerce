@@ -262,6 +262,11 @@ class P2Flux_Test_Order extends P2Flux_Test_Object {
 		return $this->payment_method;
 	}
 
+	/** @return bool WooCommerce's: unpaid, in a status that may still be paid, with something to pay. */
+	public function needs_payment() {
+		return ! $this->paid && in_array( $this->get_status(), array( 'pending', 'failed' ), true ) && (float) $this->total > 0;
+	}
+
 	/**
 	 * @param string $hash Transaction.
 	 * @return bool

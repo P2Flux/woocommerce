@@ -428,7 +428,7 @@
 			say( config.i18n.blocked, 'bad' );
 			return;
 		}
-		say( config.i18n.opening, 'busy' );
+		say( config.i18n.freshSetup || config.i18n.opening, 'busy' );
 		var giveUp = function ( text ) {
 			if ( popup && ! popup.closed ) {
 				popup.close();

@@ -38,6 +38,8 @@
 		if ( ! button ) {
 			return;
 		}
+		// Base item H: a setup belongs to the first wallet that signs it, so a second try asks for a new one.
+		var opened = false;
 
 		button.addEventListener( 'click', function () {
 			var popup = window.open( 'about:blank', 'p2fluxWallet', 'width=460,height=680' );
@@ -49,7 +51,7 @@
 			button.disabled = true;
 			say( config.i18n.waiting );
 
-			post( endpoint, {} )
+			post( endpoint, opened && 'subscribe' === path ? { fresh: '1' } : {} )
 				.then( function ( response ) {
 					if ( ! response || ! response.success ) {
 						popup.close();
@@ -59,6 +61,7 @@
 					}
 
 					popup.location = config.checkout + '/#/' + path + '/' + encodeURIComponent( response.data.token );
+					opened = true;
 
 					// Tron's wallet window tells this page nothing: the store learns from P2Flux's server, and
 					// this page shows it once the window is closed.

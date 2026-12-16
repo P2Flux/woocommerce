@@ -486,24 +486,41 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 	 * wallet cannot use the setup the first one signed). Never for a paid or authorized order; a Tron setup is kept.
 	 *
 	 * @param WC_Order $order Parent order.
+	 * @param bool     $fresh False within the endpoint's cooldown: the open setup is answered again, none is made.
 	 * @return array|WP_Error ['mode' => 'subscribe', 'token' => ...] or ['mode' => 'collect'].
 	 */
-	public function fresh_setup( $order ) {
+	public function fresh_setup( $order, $fresh = true ) {
 		$subscription = P2Flux_WC_Subscriptions::for_order( $order, true );
-		$may          = P2Flux_WC_Jobs::base_retry( $order, $subscription );
-		if ( is_wp_error( $may ) ) {
-			return $may;
+		if ( ! $subscription ) {
+			return P2Flux_WC_Jobs::base_retry( $order, null );
 		}
 		$rate = $this->rate();
 		if ( null === $rate ) {
 			return new WP_Error( 'p2flux_rate', __( 'The USDC exchange rate is unavailable, so this payment method cannot be used right now.', 'p2flux-for-woocommerce' ) );
 		}
-		$setup = $this->prepare_subscription( $order, $rate, 'fresh' === $may );
-		if ( is_wp_error( $setup ) ) {
-			return $setup;
-		}
+		// Under the subscription lock (Activation::store takes it too): two calls make one setup, and a hand-off
+		// stored meanwhile is seen (collect), never replaced.
+		$answer = P2Flux_WC_Lock::with(
+			P2Flux_WC_Subscriptions::lock_key( $subscription ),
+			function () use ( $order, $subscription, $rate, $fresh ) {
+				if ( method_exists( $order, 'read_meta_data' ) ) {
+					$order->read_meta_data( true );
+				}
+				$current = P2Flux_WC_Subscriptions::load( P2Flux_WC_Subscriptions::ref( $subscription ) );
+				$may     = P2Flux_WC_Jobs::base_retry( $order, $current ? $current : $subscription );
+				if ( is_wp_error( $may ) ) {
+					return $may;
+				}
+				$setup = $this->prepare_subscription( $order, $rate, $fresh && 'fresh' === $may );
+				if ( is_wp_error( $setup ) ) {
+					return $setup;
+				}
 
-		return '' === (string) ( $setup['setup_token'] ?? '' ) ? array( 'mode' => 'collect' ) : array( 'mode' => 'subscribe', 'token' => (string) $setup['setup_token'] );
+				return '' === (string) ( $setup['setup_token'] ?? '' ) ? array( 'mode' => 'collect' ) : array( 'mode' => 'subscribe', 'token' => (string) $setup['setup_token'] );
+			}
+		);
+
+		return false === $answer ? new WP_Error( 'p2flux_busy', __( 'Please wait a few seconds and try again.', 'p2flux-for-woocommerce' ) ) : $answer;
 	}
 
 	/**

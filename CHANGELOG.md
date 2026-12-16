@@ -72,7 +72,16 @@
     (`wc-ajax=p2flux_setup`). Never for a paid order; an order authorized meanwhile collects its first payment
     instead; a Tron setup keeps its own rules. A late hand-off of the replaced setup is not stored (one subscription
     per order, and Base subscriptions are charged only by the store). The checkout itself still re-offers the open
-    setup (a double submit is one setup). The setup request is unchanged.
+    setup (a double submit is one setup). The setup request is unchanged. At most one new setup per order every
+    10 seconds (within it the open one is answered again), made under the subscription lock (two calls, one
+    setup). No new setup for anything the charger would refuse: paid, paid by hand, refunded, cancelled, another
+    method, a cancelled or expired subscription. The late webhook of a replaced setup is logged (never the
+    capability), and the pay page tells the customer that an earlier approval is never charged and can be revoked
+    in that wallet. My Account re-authorization does the same after a closed wallet window (`fresh`).
+  - Review 45 fixes: duplicate records are changed under the order's duplicates lock on a fresh read (a webhook's
+    new duplicate is never overwritten); a duplicate whose refund transfer did not match can be checked against
+    the right transaction ("Check this transaction"); a P2Flux API from before refund references answers "refund it
+    by hand" instead of "try again".
   - Base-only stores: no new request field, meta, note, query or page output, except the fresh setup above (a
     second Base setup request, the same as the first, when a customer reopens a closed wallet window).
 - Vendored sdk-php is an unreleased feat/tron commit; a release needs sdk-php v0.17.0 (release-check refuses it).

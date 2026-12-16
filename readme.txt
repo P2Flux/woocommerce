@@ -158,6 +158,10 @@ Nothing is lost. The order keeps its payment instruction, the plugin checks whet
 arrived, and the customer's own "I already paid - check my payment" link asks the same question. It
 never offers to pay again while a payment might already exist.
 
+For a subscription, opening the wallet window again gives a new authorization, so the customer can
+switch wallets. An authorization approved earlier with another wallet is never charged by the store;
+the customer can revoke that wallet's USDC approval in the wallet.
+
 = Can I refund? =
 
 Yes, in full, from your own wallet. The order screen has a P2Flux box that prepares the refund and

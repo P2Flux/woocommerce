@@ -556,6 +556,12 @@ $proof = array( 'wallet' => TRON_WALLET, 'signature' => $sig, 'issued_at' => (st
 p2flux_test_reset_calls();
 check( 'A: a signature of the Base wallet is refused before any call', is_wp_error( P2Flux_WC_Refunds::prepare( $order, array( 'wallet' => BASE_WALLET ) + $proof ) ) && 0 === count( p2flux_test_calls() ) );
 p2flux_test_respond( '/tron/v1/merchant-token', array( 'network' => 'tron', 'merchant_token' => 'p2m1.tok', 'wallet' => TRON_WALLET, 'expires_at' => time() + 30 * 86400 ) );
+p2flux_test_respond( '/v1/refunds/prepare', array( 'error' => 'INVALID_REQUEST', 'action' => 'INVALID_REQUEST' ), 400 );
+$old = P2Flux_WC_Refunds::prepare( $order, $proof );
+check( 'A (review 45 L6): an API from before refund references: "refund it by hand", nothing reserved', is_wp_error( $old ) && 'p2flux_by_hand' === $old->get_error_code() && false !== strpos( $old->get_error_message(), 'by hand' ) && '' === P2Flux_WC_Refunds::state( $order )['status'] );
+check( 'A (review 45 L6): any other refusal, or one without a reference, keeps its own text', null === P2Flux_WC_Refunds::reference_unsupported( new \P2FluxWC\Vendor\P2Flux\P2FluxException( 'REFUND_AMOUNT_INVALID', 'INVALID_REQUEST' ), array( 'refund_reference' => 'tron:' . tx( 830 ) ) )
+	&& null === P2Flux_WC_Refunds::reference_unsupported( new \P2FluxWC\Vendor\P2Flux\P2FluxException( 'INVALID_REQUEST', 'INVALID_REQUEST' ), array( 'intent' => 'x', 'tx_hash' => '0x1' ) ) );
+p2flux_test_reset_calls();
 p2flux_test_respond( '/v1/refunds/prepare', array( 'refund_token' => 'p2trefund1.k1.d.mac', 'refund_amount' => '12.99', 'network' => 'tron', 'refund_reference' => 'tron:' . tx( 830 ) ) );
 $prepared = P2Flux_WC_Refunds::prepare( $order, $proof );
 $sent     = p2flux_test_calls( '/v1/refunds/prepare' );
@@ -1145,6 +1151,10 @@ p2flux_test_respond( '/v1/refunds/verify', array( 'error' => 'REFUND_TRANSACTION
 $miss = P2Flux_WC_Duplicates::verify( $d, $TREF, tx( 9012 ) );
 check( 'A: a transfer P2Flux does not match: MISMATCH with a note, nothing recorded', is_wp_error( $miss ) && P2Flux_WC_Duplicates::MISMATCH === P2Flux_WC_Duplicates::all( $d )[ $TREF ]['status'] && '1' === (string) $d->get_meta( P2Flux_WC_Duplicates::FLAG ) );
 check( 'A: then no second refund can be prepared, only Re-check', 'p2flux_mismatch_open' === P2Flux_WC_Duplicates::prepare( $d, $TREF, $proof )->get_error_code() );
+ob_start();
+( new ReflectionMethod( 'P2Flux_WC_Admin', 'render_duplicates' ) )->invoke( null, $d );
+$box = ob_get_clean();
+check( 'A (review 45 L5): in MISMATCH the right transaction can still be named next to Re-check; no second refund page', false !== strpos( $box, 'p2flux-dup-check' ) && false !== strpos( $box, 'p2flux-dup-recheck' ) && 0 === substr_count( $box, 'p2flux-dup-refund"' ) );
 p2flux_test_respond( '/v1/refunds/verify', array( 'status' => 'REFUNDED', 'network' => 'tron' ) );
 $v = P2Flux_WC_Duplicates::verify( $d, $TREF, '' );
 check( 'A: Re-check asks about the stored transfer; refunded, the flag goes', is_array( $v ) && '0x' . tx( 9012 ) === end( $GLOBALS['p2flux_test_calls'] )['payload']['refund_tx_hash'] && '' === (string) $d->get_meta( P2Flux_WC_Duplicates::FLAG ) && 0 === count( $GLOBALS['wc_refunds'] ) );
@@ -1166,12 +1176,17 @@ $r = P2Flux_WC_Payments::verify( $d, $I900, '0x' . tx( 9004 ) );
 check( 'B: a second payment the browser reported is recorded for a refund, never applied', 'rejected' === $r['status'] && isset( P2Flux_WC_Duplicates::all( $d )[ 'base:0x' . tx( 9004 ) ] ) && '1' === (string) $d->get_meta( P2Flux_WC_Duplicates::FLAG ) && $paid_status === $d->get_status() );
 
 // --- B webhook: payment.duplicate is asked again and recorded; never a payment.
+$stale = clone $d; // An admin request that loaded the order before the webhook below (review 45 L4).
 $client = P2Flux_WC_Client::for_environment( 'test' );
 $event  = array( 'id' => 'evt_1', 'type' => 'payment.duplicate', 'data' => array( 'intent' => $I900, 'reference' => $REF900, 'network' => 'base', 'tx_hash' => '0x' . tx( 9005 ), 'refund_reference' => 'base:0x' . tx( 9005 ) ) );
 p2flux_test_respond( '/v1/payments/recover', array( 'duplicates' => array( array( 'network' => 'base', 'tx_id' => '0x' . tx( 9005 ), 'amount_units' => '12990000', 'refund_reference' => 'base:0x' . tx( 9005 ) ) ) ) + $won );
 $notes = count( $d->notes );
 check( 'B: payment.duplicate checked with recover: 200, recorded once', 200 === P2Flux_WC_Webhook::route( null, $d, $event, $client ) && isset( P2Flux_WC_Duplicates::all( $d )[ 'base:0x' . tx( 9005 ) ] ) && $notes + 1 === count( $d->notes ) );
 check( 'B: sent again: nothing new', 200 === P2Flux_WC_Webhook::route( null, $d, $event, $client ) && $notes + 1 === count( $d->notes ) );
+p2flux_test_respond( '/v1/refunds/verify', array( 'error' => 'REFUND_TRANSACTION_MISMATCH' ), 400 );
+P2Flux_WC_Duplicates::verify( $stale, 'base:0x' . tx( 9004 ), '0x' . tx( 9014 ) );
+$now = P2Flux_WC_Duplicates::all( $d );
+check( 'B (review 45 L4): an admin write from an older copy of the order keeps the duplicate a webhook added meanwhile', isset( $now[ 'base:0x' . tx( 9005 ) ] ) && P2Flux_WC_Duplicates::MISMATCH === $now[ 'base:0x' . tx( 9004 ) ]['status'] );
 p2flux_test_respond( '/v1/payments/recover', array( 'duplicates' => array(), 'duplicates_incomplete' => true ) + $won );
 $e2 = array( 'data' => array( 'tx_hash' => '0x' . tx( 9006 ) ) + $event['data'] ) + $event;
 check( 'B: the other network unreadable: 503 (sent again later), nothing recorded', 503 === P2Flux_WC_Webhook::route( null, $d, $e2, $client ) && ! isset( P2Flux_WC_Duplicates::all( $d )[ 'base:0x' . tx( 9006 ) ] ) );
@@ -1361,6 +1376,68 @@ list( $msub, $morder ) = $base_signup( 1993 );
 $gw->fresh_setup( $morder );
 $late = P2Flux_WC_Activation::store( $msub, $morder, 'p2s2.late-first-wallet' );
 check( 'H: after a fresh setup, a late hand-off of the old one is refused (SETUP_MISMATCH): one subscription per order', is_wp_error( $late ) && null === P2Flux_WC_Auth_History::active( $msub ) );
+if ( ! function_exists( 'wc_get_logger' ) ) {
+	function wc_get_logger() {
+		return new class() {
+			public function log( $level, $line, $context = array() ) {
+				$GLOBALS['wc_log'][] = $line;
+			}
+		};
+	}
+}
+$GLOBALS['wc_log'] = array();
+$code = P2Flux_WC_Webhook::apply( $msub, $morder, 'p2s2.late-first-wallet', '0x01' );
+$line = implode( "\n", $GLOBALS['wc_log'] );
+check( 'H (review L3): the old setup\'s webhook is answered 200, not stored, and logged without the capability', 200 === $code && null === P2Flux_WC_Auth_History::active( $msub )
+	&& false !== strpos( $line, 'setup replaced' ) && false !== strpos( $line, '1993' ) && false === strpos( $line, 'p2s2' ) );
+
+// Review 45 L1: whatever the charger would refuse gets no new signature either.
+foreach ( array(
+	'refunded order'        => static function ( $o, $s ) { $o->set_status( 'refunded' ); },
+	'cancelled order'       => static function ( $o, $s ) { $o->set_status( 'cancelled' ); },
+	'paid by hand'          => static function ( $o, $s ) { $o->update_meta_data( '_p2flux_manual_paid', '1' ); },
+	'tx on the order'       => static function ( $o, $s ) { $o->update_meta_data( '_p2flux_tx_hash', '0x' . str_repeat( '12', 32 ) ); },
+	'another method'        => static function ( $o, $s ) { $o->payment_method = 'bacs'; },
+	'cancelled subscription' => static function ( $o, $s ) { $s->set_status( 'cancelled' ); },
+	'expired subscription'  => static function ( $o, $s ) { $s->set_status( 'expired' ); },
+) as $label => $make ) {
+	static $n = 2000;
+	list( $lsub, $lorder ) = $base_signup( ++$n );
+	$make( $lorder, $lsub );
+	p2flux_test_reset_calls();
+	$no = $gw->fresh_setup( $lorder );
+	check( "H (review L1): {$label}: no new setup, nothing asked", is_wp_error( $no ) && 0 === count( p2flux_test_calls() ) && 'p2u1.first-' . $n === P2Flux_WC_Auth_History::pending( $lsub )['setup_token'] );
+}
+
+// Review 45 M1: one new setup per order every 10 s, and two calls at once make one.
+list( $csub, $corder ) = $base_signup( 2100 );
+p2flux_test_reset_calls();
+$held = $gw->fresh_setup( $corder, false );
+check( 'H (review M1): within the cooldown the open setup is answered again, nothing made', array( 'mode' => 'subscribe', 'token' => 'p2u1.first-2100' ) === $held && 0 === count( p2flux_test_calls() ) );
+$lock = P2Flux_WC_Lock::acquire( P2Flux_WC_Subscriptions::lock_key( $csub ) );
+$busy = $gw->fresh_setup( $corder );
+P2Flux_WC_Lock::release( P2Flux_WC_Subscriptions::lock_key( $csub ), $lock );
+check( 'H (review M1): while another request holds the subscription, BUSY and nothing made', is_wp_error( $busy ) && 'p2flux_busy' === $busy->get_error_code() && 0 === count( p2flux_test_calls() ) );
+if ( ! function_exists( 'WC' ) ) {
+	function WC() {
+		return new class() {
+			public function payment_gateways() {
+				return new class() {
+					public function payment_gateways() {
+						return array( 'p2flux' => $GLOBALS['p2flux_wc_gateway'] );
+					}
+				};
+			}
+		};
+	}
+}
+$GLOBALS['p2flux_wc_gateway'] = $gw;
+delete_transient( 'p2flux_wc_setup_2100' );
+$first  = ajax( 'setup', array( 'order_id' => 2100, 'order_key' => 'wc_order_key_2100' ) );
+$second = ajax( 'setup', array( 'order_id' => 2100, 'order_key' => 'wc_order_key_2100' ) );
+check( 'H (review M1): wc-ajax=p2flux_setup: the first call makes a setup, the next within 10 s answers the same one',
+	true === $first['success'] && 'p2u1.first-2100' !== $first['data']['token'] && $first['data'] === $second['data'] && 1 === count( p2flux_test_calls( '/v1/subscriptions' ) ) );
+check( 'H (review M1): a wrong order key is refused', false === ajax( 'setup', array( 'order_id' => 2100, 'order_key' => 'nope' ) )['success'] );
 
 // =================================================================================================
 echo "\nBase-only stores keep their 1.4.0 strings (translations)\n";

@@ -257,6 +257,10 @@ class P2Flux_WC_Duplicates {
 			if ( $e instanceof \P2FluxWC\Vendor\P2Flux\P2FluxException && 'MERCHANT_TOKEN_REQUIRED' === ( $e->raw['reason'] ?? '' ) ) {
 				return new WP_Error( 'p2flux_tron_wallet', __( 'P2Flux did not accept the wallet signature for this refund. Nothing was sent. Sign again with the Tron wallet this order was paid to.', 'p2flux-for-woocommerce' ) );
 			}
+			$by_hand = P2Flux_WC_Refunds::reference_unsupported( $e, $original );
+			if ( null !== $by_hand ) {
+				return $by_hand;
+			}
 
 			return new WP_Error( 'p2flux_unavailable', __( 'P2Flux could not prepare this refund. Nothing was sent; please try again.', 'p2flux-for-woocommerce' ) );
 		}
@@ -295,7 +299,7 @@ class P2Flux_WC_Duplicates {
 			return array( 'status' => self::REFUNDED, 'tx_hash' => (string) $entry['refund_tx'] );
 		}
 		// Kept before asking: if this request dies, Re-check knows which transfer to ask about.
-		self::write( $order, $key, array( 'status' => self::SENT, 'refund_tx' => $hash ) );
+		self::update( $order, $key, array( 'status' => self::SENT, 'refund_tx' => $hash ) );
 
 		$original = array(
 			'intent'           => (string) $entry['intent'],
@@ -319,22 +323,26 @@ class P2Flux_WC_Duplicates {
 			return self::mismatch( $order, $key, $code );
 		}
 
-		$fresh = wc_get_order( $order->get_id() );
-		$fresh = $fresh ? $fresh : $order;
-		if ( self::REFUNDED !== ( self::all( $fresh )[ $key ]['status'] ?? '' ) ) {
-			self::write( $fresh, $key, array( 'status' => self::REFUNDED, 'refund_tx' => $hash ) );
-			$fresh->add_order_note(
-				sprintf(
-					/* translators: 1: amount, 2: USDC or USDT, 3: refund reference, 4: explorer URL. */
-					__( 'P2Flux: the duplicate payment of %1$s %2$s (%3$s) was refunded, verified on chain: %4$s. The order itself is unchanged.', 'p2flux-for-woocommerce' ),
-					P2Flux_WC_Money::display( (int) $entry['units'] ),
-					P2Flux_WC_Networks::coin( (string) $entry['network'] ),
-					(string) $entry['refund_reference'],
-					P2Flux_WC_Networks::tx_url( (string) $entry['network'], (string) $fresh->get_meta( '_p2flux_env' ), $hash )
-				)
-			);
-			$fresh->save();
-		}
+		self::locked(
+			$order,
+			static function ( $fresh ) use ( $key, $entry, $hash ) {
+				if ( self::REFUNDED === ( self::all( $fresh )[ $key ]['status'] ?? '' ) ) {
+					return;
+				}
+				self::write( $fresh, $key, array( 'status' => self::REFUNDED, 'refund_tx' => $hash ) );
+				$fresh->add_order_note(
+					sprintf(
+						/* translators: 1: amount, 2: USDC or USDT, 3: refund reference, 4: explorer URL. */
+						__( 'P2Flux: the duplicate payment of %1$s %2$s (%3$s) was refunded, verified on chain: %4$s. The order itself is unchanged.', 'p2flux-for-woocommerce' ),
+						P2Flux_WC_Money::display( (int) $entry['units'] ),
+						P2Flux_WC_Networks::coin( (string) $entry['network'] ),
+						(string) $entry['refund_reference'],
+						P2Flux_WC_Networks::tx_url( (string) $entry['network'], (string) $fresh->get_meta( '_p2flux_env' ), $hash )
+					)
+				);
+				$fresh->save();
+			}
+		);
 
 		return array( 'status' => self::REFUNDED, 'tx_hash' => $hash );
 	}
@@ -358,21 +366,26 @@ class P2Flux_WC_Duplicates {
 		if ( '' === $tx ) {
 			return new WP_Error( 'p2flux_no_tx', __( 'That is not a transaction id.', 'p2flux-for-woocommerce' ) );
 		}
-		if ( self::REFUNDED === ( $entry['status'] ?? '' ) ) {
-			return array( 'status' => self::REFUNDED );
-		}
-		self::write( $order, $key, array( 'status' => self::REFUNDED, 'refund_tx' => $tx, 'manual' => true ) );
-		$order->add_order_note(
-			sprintf(
-				/* translators: 1: what was refunded, 2: explorer URL. */
-				__( 'P2Flux: a refund of the duplicate %1$s was recorded by hand: %2$s. P2Flux did not check this transfer.', 'p2flux-for-woocommerce' ),
-				'subscription' === ( $entry['kind'] ?? '' ) ? (string) $entry['subscription_id'] : (string) $entry['tx'],
-				P2Flux_WC_Networks::tx_url( $network, (string) $order->get_meta( '_p2flux_env' ), $tx )
-			),
-			0,
-			true
+		self::locked(
+			$order,
+			static function ( $fresh ) use ( $key, $entry, $network, $tx ) {
+				if ( self::REFUNDED === ( self::all( $fresh )[ $key ]['status'] ?? '' ) ) {
+					return;
+				}
+				self::write( $fresh, $key, array( 'status' => self::REFUNDED, 'refund_tx' => $tx, 'manual' => true ) );
+				$fresh->add_order_note(
+					sprintf(
+						/* translators: 1: what was refunded, 2: explorer URL. */
+						__( 'P2Flux: a refund of the duplicate %1$s was recorded by hand: %2$s. P2Flux did not check this transfer.', 'p2flux-for-woocommerce' ),
+						'subscription' === ( $entry['kind'] ?? '' ) ? (string) $entry['subscription_id'] : (string) $entry['tx'],
+						P2Flux_WC_Networks::tx_url( $network, (string) $fresh->get_meta( '_p2flux_env' ), $tx )
+					),
+					0,
+					true
+				);
+				$fresh->save();
+			}
 		);
-		$order->save();
 
 		return array( 'status' => self::REFUNDED );
 	}
@@ -386,16 +399,21 @@ class P2Flux_WC_Duplicates {
 	 * @return WP_Error
 	 */
 	private static function mismatch( $order, $key, $code ) {
-		self::write( $order, $key, array( 'status' => self::MISMATCH ) );
-		$order->add_order_note(
-			sprintf(
-				/* translators: 1: refund reference, 2: protocol error code. */
-				__( 'P2Flux could not match the refund transfer of the duplicate %1$s to that payment (%2$s). It has NOT been recorded as refunded.', 'p2flux-for-woocommerce' ),
-				$key,
-				'' !== $code ? $code : 'UNKNOWN'
-			)
+		self::locked(
+			$order,
+			static function ( $fresh ) use ( $key, $code ) {
+				self::write( $fresh, $key, array( 'status' => self::MISMATCH ) );
+				$fresh->add_order_note(
+					sprintf(
+						/* translators: 1: refund reference, 2: protocol error code. */
+						__( 'P2Flux could not match the refund transfer of the duplicate %1$s to that payment (%2$s). It has NOT been recorded as refunded.', 'p2flux-for-woocommerce' ),
+						$key,
+						'' !== $code ? $code : 'UNKNOWN'
+					)
+				);
+				$fresh->save();
+			}
 		);
-		$order->save();
 
 		return new WP_Error( 'p2flux_mismatch', __( 'That transfer does not match the duplicate payment. Nothing was recorded.', 'p2flux-for-woocommerce' ) );
 	}
@@ -408,7 +426,50 @@ class P2Flux_WC_Duplicates {
 	 * @return void
 	 */
 	private static function release( $order, $key ) {
-		self::write( $order, $key, array( 'status' => self::DUE ) );
+		self::update( $order, $key, array( 'status' => self::DUE ) );
+	}
+
+	/**
+	 * write(), under the duplicates lock, on the order read again: a duplicate a webhook adds meanwhile (put()) is
+	 * never overwritten by this request's older copy (review 45 L4).
+	 *
+	 * @param WC_Order $order  Order.
+	 * @param string   $key    The duplicate.
+	 * @param array    $fields New values.
+	 * @return void
+	 */
+	private static function update( $order, $key, array $fields ) {
+		self::locked(
+			$order,
+			static function ( $fresh ) use ( $key, $fields ) {
+				self::write( $fresh, $key, $fields );
+			}
+		);
+	}
+
+	/**
+	 * Run $work( $fresh_order ) under the duplicates lock. The lock never blocks, and its holders (put(), a
+	 * reservation) are short, so this asks again for up to two seconds.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param callable $work  Receives the order, read again.
+	 * @return void
+	 */
+	private static function locked( $order, $work ) {
+		$run = static function () use ( $order, $work ) {
+			$fresh = wc_get_order( $order->get_id() );
+			$work( $fresh ? $fresh : $order );
+
+			return true;
+		};
+		for ( $try = 0; $try < 20; $try++ ) {
+			if ( false !== P2Flux_WC_Lock::with( self::lock( $order ), $run ) ) {
+				return;
+			}
+			usleep( 100000 );
+		}
+		// shortcut: a lock held over 2 s (a dead process; it lapses after Lock::TTL) - still written, on a fresh read.
+		$run();
 	}
 
 	/**

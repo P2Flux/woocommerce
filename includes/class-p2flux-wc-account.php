@@ -276,9 +276,15 @@ class P2Flux_WC_Account {
 			}
 		}
 
-		// A setup already waiting for exactly these terms is reused: a second click is not a second setup.
+		// A setup already waiting for exactly these terms is reused: a second click is not a second setup. Except on
+		// Base after a wallet window closed (`fresh`): that setup may belong to another wallet now (Base item H). At
+		// most one such new setup per subscription every 10 seconds.
+		$fresh = ! $tron && ! empty( $_POST['fresh'] ) && ! get_transient( 'p2flux_wc_reauth_' . $subscription->get_id() ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- the nonce was checked in authorized_subscription().
+		if ( $fresh ) {
+			set_transient( 'p2flux_wc_reauth_' . $subscription->get_id(), 1, 10 );
+		}
 		$pending = P2Flux_WC_Auth_History::pending( $subscription );
-		if ( $pending && 'reauth' === $pending['purpose'] && (int) $pending['units'] === $units && (int) $pending['period'] === $period
+		if ( ! $fresh && $pending && 'reauth' === $pending['purpose'] && (int) $pending['units'] === $units && (int) $pending['period'] === $period
 			&& P2Flux_WC_Networks::of_record( $pending ) === P2Flux_WC_Networks::of_record( $active )
 			&& strtolower( (string) $pending['replaces_auth_id'] ) === strtolower( (string) $active['id'] ) && P2Flux_WC_Auth_History::reusable( $pending, MINUTE_IN_SECONDS ) ) {
 			wp_send_json_success( array( 'token' => (string) $pending['setup_token'] ) );

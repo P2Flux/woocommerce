@@ -23,6 +23,7 @@ class P2Flux_WC_Ajax {
 	/** Per-order transient that spaces out mode switches. Uninstall deletes it by this name. */
 	const MODE_COOLDOWN   = 'p2flux_wc_mode_';
 	const VERIFY_COOLDOWN = 'p2flux_wc_verify_';
+	const SETUP_COOLDOWN  = 'p2flux_wc_setup_';
 
 	/**
 	 * Register them.
@@ -343,9 +344,14 @@ class P2Flux_WC_Ajax {
 		if ( ! $order ) {
 			wp_send_json_error( array( 'code' => 'FORBIDDEN' ), 403 );
 		}
+		// One new setup per order every 10 seconds, so the order key is no lever on the merchant's API quota (as
+		// verify, check and mode). Within it the open setup is answered again; a wallet switch takes longer anyway.
+		$cooldown = self::SETUP_COOLDOWN . $order->get_id();
+		$fresh    = ! get_transient( $cooldown );
+		set_transient( $cooldown, 1, 10 );
 		$gateways = function_exists( 'WC' ) && WC()->payment_gateways() ? WC()->payment_gateways()->payment_gateways() : array();
 		$answer   = empty( $gateways['p2flux'] ) ? new WP_Error( 'p2flux_unavailable', __( 'P2Flux could not be reached. Please try again in a moment.', 'p2flux-for-woocommerce' ) )
-			: $gateways['p2flux']->fresh_setup( $order );
+			: $gateways['p2flux']->fresh_setup( $order, $fresh );
 		if ( is_wp_error( $answer ) ) {
 			wp_send_json_error( array( 'code' => $answer->get_error_code(), 'message' => $answer->get_error_message() ), 400 );
 		}

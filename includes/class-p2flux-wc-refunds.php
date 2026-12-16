@@ -117,6 +117,10 @@ class P2Flux_WC_Refunds {
 			if ( $e instanceof \P2FluxWC\Vendor\P2Flux\P2FluxException && 'MERCHANT_TOKEN_REQUIRED' === ( $e->raw['reason'] ?? '' ) ) {
 				return new WP_Error( 'p2flux_tron_wallet', __( 'P2Flux did not accept the wallet signature for this refund. Nothing was sent. Sign again with the Tron wallet this order was paid to.', 'p2flux-for-woocommerce' ) );
 			}
+			$by_hand = self::reference_unsupported( $e, $original );
+			if ( null !== $by_hand ) {
+				return $by_hand;
+			}
 
 			// P2Flux holds one open refund per payment (another amount, another screen): shown, never prepared around.
 			$open = self::in_progress( $e, $tron_refund ? 'USDT' : 'USDC' );
@@ -183,6 +187,22 @@ class P2Flux_WC_Refunds {
 		}
 
 		return '';
+	}
+
+	/**
+	 * A P2Flux API from before refund references (Dec 2026) refuses the field as INVALID_REQUEST: retrying never
+	 * helps, so the admin is told to refund by hand, as this plugin said before. Null for anything else.
+	 *
+	 * @param \Throwable $e        What prepareRefund() threw.
+	 * @param array      $original What was asked about.
+	 * @return WP_Error|null
+	 */
+	public static function reference_unsupported( $e, array $original ) {
+		if ( empty( $original['refund_reference'] ) || ! $e instanceof \P2FluxWC\Vendor\P2Flux\P2FluxException || 'INVALID_REQUEST' !== $e->status ) {
+			return null;
+		}
+
+		return new WP_Error( 'p2flux_by_hand', __( 'P2Flux cannot refund this payment automatically yet. Nothing was sent. Refund it from your own wallet to the customer’s wallet, then record the refund by hand.', 'p2flux-for-woocommerce' ) );
 	}
 
 	/**

@@ -94,7 +94,7 @@ class P2Flux_WC_Charger {
 		// Already paid, by us or by the customer through the manual fallback. Nothing to do, and
 		// nothing to schedule: this is the ordinary end of a retry ladder, not a failure. A refunded
 		// order is not "paid" to WooCommerce, but it was collected and given back; never again.
-		if ( $order->is_paid() || $order->get_meta( '_p2flux_manual_paid' ) || 'refunded' === $order->get_status() || '' !== (string) $order->get_meta( '_p2flux_tx_hash' ) ) {
+		if ( self::settled( $order ) ) {
 			return self::refused( 'ALREADY_PAID', 'This order is already paid.' );
 		}
 
@@ -808,6 +808,17 @@ class P2Flux_WC_Charger {
 		}
 
 		return null;
+	}
+
+	/**
+	 * Paid, by us or by the customer through the manual fallback, or refunded (WooCommerce does not call that
+	 * "paid", but it was collected and given back): never charged again, never offered a new setup.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return bool
+	 */
+	public static function settled( $order ) {
+		return $order->is_paid() || $order->get_meta( '_p2flux_manual_paid' ) || 'refunded' === $order->get_status() || '' !== (string) $order->get_meta( '_p2flux_tx_hash' );
 	}
 
 	/**

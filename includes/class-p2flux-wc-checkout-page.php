@@ -372,6 +372,8 @@ class P2Flux_WC_Checkout_Page {
 			'redirect' => $order->get_checkout_order_received_url(),
 			'i18n'     => array(
 				'opening'    => __( 'Your wallet is opening in a new window. Confirm the payment there.', 'p2flux-for-woocommerce' ),
+				// Base item H: a new authorization after a closed window. An earlier signature is never charged by the store.
+				'freshSetup' => __( 'A new authorization is opening in your wallet window. If you approved an earlier one with another wallet, this store never charges it; you can revoke that approval in that wallet.', 'p2flux-for-woocommerce' ),
 				'blocked'    => __( 'Your browser blocked the wallet window. Allow pop-ups for this site, then try again.', 'p2flux-for-woocommerce' ),
 				'verifying'  => __( 'Confirming your payment on the blockchain. This takes a few seconds.', 'p2flux-for-woocommerce' ),
 				/* Deliberately reads as good news: the money HAS moved, and a customer told

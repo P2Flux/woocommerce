@@ -481,4 +481,14 @@ switch); an answer without the list (any Base-only order) writes nothing.
   reservation and by-setup rules); else a new Base setup replaces the pending one. The first wallet's capability
   arriving later no longer matches the pending setup's salt (SETUP_MISMATCH): never stored, never charged - Base
   subscriptions are charged only by this store. `process_payment` keeps re-offering the open setup.
+  Spacing: one new setup per order every 10 s (`p2flux_wc_setup_<order>` transient; within it the open setup is
+  answered again), made under the subscription lock (`Lock::with( lock_key )`, shared with `Activation::store`),
+  so two calls make one setup and a hand-off stored meanwhile is seen (collect). `base_retry()` refuses whatever
+  the charger refuses (`Charger::settled()`, `needs_payment()`, the p2flux method, `Collection::may_charge()`).
+  My Account re-authorization: after a closed wallet window `account.js` posts `fresh=1` and a Base re-auth gets a
+  new setup (once per 10 s per subscription).
+  Residual risk (review 45 L3): the replaced setup's capability still exists (the buyer's browser, P2Flux's event
+  store, P2Flux itself while that setup's signing window is open) and `/v1/charges` takes it as a bearer token.
+  The store never charges it and logs its late webhook ("setup replaced", never the capability). The wallet keeps
+  its USDC approval to the recurring contract: the pay page and the FAQ tell the customer it can be revoked.
 - **Not here.** Payment links are not used by this plugin, so item C needs nothing here.

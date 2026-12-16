@@ -345,6 +345,18 @@
 			dupVerify( button.getAttribute( 'data-order' ), button.getAttribute( 'data-ref' ), '' );
 		} );
 	} );
+	// A duplicate whose refund transfer did not match: P2Flux checks the transaction the merchant names instead.
+	Array.prototype.forEach.call( document.querySelectorAll( '.p2flux-dup-check' ), function ( button ) {
+		button.addEventListener( 'click', function () {
+			var field = button.previousElementSibling;
+			var tx = field && field.value ? field.value.trim() : '';
+			if ( ! /^(0x)?[0-9a-fA-F]{64}$/.test( tx ) ) {
+				return;
+			}
+			dupButtons( true );
+			dupVerify( button.getAttribute( 'data-order' ), button.getAttribute( 'data-ref' ), tx );
+		} );
+	} );
 	// A duplicate P2Flux cannot refund (a Tron subscription payment): the merchant's own transfer, recorded as evidence.
 	Array.prototype.forEach.call( document.querySelectorAll( '.p2flux-dup-record' ), function ( button ) {
 		button.addEventListener( 'click', function () {

@@ -233,6 +233,18 @@ class P2Flux_WC_Admin {
 			} elseif ( ! empty( $entry['refund_reference'] ) && in_array( $status, array( P2Flux_WC_Duplicates::SENT, P2Flux_WC_Duplicates::MISMATCH ), true ) ) {
 				// A transfer exists: only asking about it again, never a second one.
 				printf( '<br><button type="button" class="button p2flux-dup-recheck" data-order="%d" data-ref="%s">%s</button>', (int) $order->get_id(), esc_attr( (string) $key ), esc_html__( 'Re-check refund', 'p2flux-for-woocommerce' ) );
+				if ( P2Flux_WC_Duplicates::MISMATCH === $status ) {
+					// The wrong transfer was named: the right one can still be (review 45 L5). Never a second refund page.
+					printf(
+						'<br>%s <input type="text" class="p2flux-dup-tx" autocomplete="off" spellcheck="false" aria-label="%s" placeholder="%s" /> <button type="button" class="button p2flux-dup-check" data-order="%d" data-ref="%s">%s</button>',
+						esc_html__( 'Refund sent with another transaction?', 'p2flux-for-woocommerce' ),
+						esc_attr__( 'Refund transaction id', 'p2flux-for-woocommerce' ),
+						esc_attr__( 'Refund transaction id', 'p2flux-for-woocommerce' ),
+						(int) $order->get_id(),
+						esc_attr( (string) $key ),
+						esc_html__( 'Check this transaction', 'p2flux-for-woocommerce' )
+					);
+				}
 			} elseif ( ! empty( $entry['refund_reference'] ) ) {
 				printf(
 					'<br><button type="button" class="button p2flux-dup-refund" data-order="%d" data-ref="%s" data-network="%s">%s</button>',
