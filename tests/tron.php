@@ -31,6 +31,7 @@ require __DIR__ . '/../includes/class-p2flux-wc-intents.php';
 require __DIR__ . '/../includes/class-p2flux-wc-sponsorship.php';
 require __DIR__ . '/../includes/class-p2flux-wc-checkout-page.php';
 require __DIR__ . '/../includes/class-p2flux-wc-refunds.php';
+require __DIR__ . '/../includes/class-p2flux-wc-duplicates.php';
 require __DIR__ . '/../includes/class-p2flux-wc-payments.php';
 require __DIR__ . '/../includes/class-p2flux-wc-activation.php';
 require __DIR__ . '/../includes/class-p2flux-wc-webhook.php';
@@ -529,11 +530,29 @@ p2flux_test_respond( '/tron/v1/merchant-token', array( 'error' => 'INVALID_SIGNA
 $no = P2Flux_WC_Refunds::prepare( $again, $proof );
 check( 'a signature P2Flux refuses: nothing prepared, nothing reserved', is_wp_error( $no ) && '' === P2Flux_WC_Refunds::state( $again )['status'] );
 
+// Backend A: a Base order paid in USDT on Tron is refunded through the Base API, by the payment's refund reference.
 $order = wc_get_order( 830 ); // dual, paid on Tron
 p2flux_test_reset_calls();
 $refused = P2Flux_WC_Refunds::prepare( $order );
-check( 'a Base order paid on Tron is refused with a sentence (backend pending)', is_wp_error( $refused ) && 'p2flux_tron_dual_refund' === $refused->get_error_code() );
-check( 'nothing was asked, nothing reserved', 0 === count( p2flux_test_calls() ) && '' === P2Flux_WC_Refunds::state( $order )['status'] );
+check( 'A: a Base order paid in USDT asks the Tron wallet to sign first; nothing asked, nothing reserved', is_wp_error( $refused ) && 'p2flux_tron_wallet' === $refused->get_error_code() && 0 === count( p2flux_test_calls() ) && '' === P2Flux_WC_Refunds::state( $order )['status'] );
+check( 'A: no "cannot refund" sentence for it any more', null === P2Flux_WC_Refunds::tron_unsupported( $order ) );
+$ask = P2Flux_WC_Refunds::wallet_request( $order );
+check( 'A: the wallet to sign is the Tron wallet the order took USDT on, not its Base wallet', is_array( $ask ) && TRON_WALLET === $ask['wallet'] && BASE_WALLET === $order->get_meta( '_p2flux_recipient' ) );
+$proof = array( 'wallet' => TRON_WALLET, 'signature' => $sig, 'issued_at' => (string) time() );
+p2flux_test_reset_calls();
+check( 'A: a signature of the Base wallet is refused before any call', is_wp_error( P2Flux_WC_Refunds::prepare( $order, array( 'wallet' => BASE_WALLET ) + $proof ) ) && 0 === count( p2flux_test_calls() ) );
+p2flux_test_respond( '/tron/v1/merchant-token', array( 'network' => 'tron', 'merchant_token' => 'p2m1.tok', 'wallet' => TRON_WALLET, 'expires_at' => time() + 30 * 86400 ) );
+p2flux_test_respond( '/v1/refunds/prepare', array( 'refund_token' => 'p2trefund1.k1.d.mac', 'refund_amount' => '12.99', 'network' => 'tron', 'refund_reference' => 'tron:' . tx( 830 ) ) );
+$prepared = P2Flux_WC_Refunds::prepare( $order, $proof );
+$sent     = p2flux_test_calls( '/v1/refunds/prepare' );
+check( 'A: prepared on the Base API by the refund reference (no tx_hash), in full, with the Tron wallet\'s token', is_array( $prepared ) && 1 === count( $sent ) && 'p2f1.k1.dual-830.mac' === $sent[0]['payload']['intent'] && 'tron:' . tx( 830 ) === $sent[0]['payload']['refund_reference'] && ! isset( $sent[0]['payload']['tx_hash'] ) && (string) TRON_PRICE === $sent[0]['payload']['amount'] && 'p2m1.tok' === $sent[0]['headers']['p2flux-merchant-token'] );
+check( 'A: the refund is reserved and the hosted page opens', P2Flux_WC_Refunds::RESERVED === P2Flux_WC_Refunds::state( $order )['status'] && false !== strpos( $prepared['url'], '/#/refund/p2trefund1.k1.d.mac' ) && 'tron' === $prepared['network'] );
+p2flux_test_respond( '/v1/refunds/verify', array( 'status' => 'REFUNDED', 'network' => 'tron', 'refund_tx_hash' => '0x' . tx( 8302 ) ) );
+$GLOBALS['wc_refunds'] = array();
+$verified = P2Flux_WC_Refunds::verify( $order, tx( 8302 ) );
+$asked    = p2flux_test_calls( '/v1/refunds/verify' );
+check( 'A: verified on the Base API by the reference (the Tron id as 0x), recorded once, in USDT', is_array( $verified ) && 'refunded' === $verified['status'] && 'tron:' . tx( 830 ) === end( $asked )['payload']['refund_reference'] && '0x' . tx( 8302 ) === end( $asked )['payload']['refund_tx_hash'] && 1 === count( $GLOBALS['wc_refunds'] ) && 0 === strpos( $GLOBALS['wc_refunds'][0]['reason'], 'Refunded in USDT via P2Flux: ' ) );
+$GLOBALS['wc_refunds'] = array();
 
 // =================================================================================================
 echo "\nsubscriptions on Tron\n";
@@ -978,6 +997,291 @@ check( 'the pay page is told to stop waiting', true === P2Flux_WC_Payments::othe
 check( 'said once', $notes + 1 === count( $dual->notes ) );
 $dual->update_meta_data( '_p2flux_expires_at', time() - 2 * DAY_IN_SECONDS );
 check( 'and never auto-cancelled', false === P2Flux_WC_Lifecycle::cancel_unpaid( true, $dual ) );
+
+// =================================================================================================
+echo "\nbackend A-H: duplicates, refunds by reference, one open refund, setups used once\n";
+
+if ( ! function_exists( 'esc_url' ) ) {
+	function esc_url( $url ) {
+		return $url;
+	}
+}
+if ( ! function_exists( 'esc_attr' ) ) {
+	function esc_attr( $text ) {
+		return htmlspecialchars( (string) $text, ENT_QUOTES );
+	}
+}
+if ( ! function_exists( 'current_user_can' ) ) {
+	function current_user_can( $capability ) {
+		return 'edit_shop_orders' === $capability;
+	}
+}
+/** An intent token as the API signs it: its reference readable in the third part. */
+function intent_token( $reference ) {
+	return 'p2f1.k1.' . rtrim( strtr( base64_encode( json_encode( array( 'reference' => $reference ) ) ), '+/', '-_' ), '=' ) . '.mac';
+}
+function dup_notes( $order ) {
+	return count( array_filter( $order->notes, static function ( $n ) { return false !== strpos( $n, 'Duplicate payment received - refund due' ); } ) );
+}
+$GLOBALS['home'] = 'https://shop.example/';
+$both            = settings( array( 'networks' => 'both', 'tron_recipient' => TRON_WALLET ) );
+$REF900          = '0x' . str_repeat( '90', 32 );
+$I900            = intent_token( $REF900 );
+
+// --- B/E opt-in: a dual order asks for payment.duplicate; nothing else does.
+$echo = static function ( $payload ) use ( $I900, $REF900 ) {
+	return array( 200, array( 'intent' => $I900, 'reference' => $REF900, 'expires_at' => time() + 3600 ) + ( ! empty( $payload['notify_duplicates'] ) ? array( 'notify_url' => $payload['notify_url'], 'notify_duplicates' => true ) : array() ) );
+};
+p2flux_test_respond( '/v1/payments', $echo );
+$d = new_order( 900 );
+p2flux_test_reset_calls();
+P2Flux_WC_Payments::ensure_intent( $d, P2Flux_WC_Networks::one_time_context( $d, $both, TRON_PRICE, '1', 'test' ) );
+$sent = p2flux_test_calls( '/v1/payments' );
+check( 'B: a dual order opts in to payment.duplicate, at this order\'s own webhook address', 1 === count( $sent ) && true === $sent[0]['payload']['notify_duplicates'] && 0 === strpos( $sent[0]['payload']['notify_url'], 'https://shop.example/?wc-api=p2flux_subscription&order=900&key=' ) && ! isset( $sent[0]['payload']['return_url'] ) );
+check( 'B: the ledger remembers the API took it', ! empty( P2Flux_WC_Intents::find( $d, $I900 )['notify_duplicates'] ) );
+
+$GLOBALS['home'] = 'http://localhost/';
+$local = new_order( 901 );
+p2flux_test_reset_calls();
+P2Flux_WC_Payments::ensure_intent( $local, P2Flux_WC_Networks::one_time_context( $local, $both, TRON_PRICE, '1', 'test' ) );
+$sent = p2flux_test_calls( '/v1/payments' );
+check( 'B: a store P2Flux cannot reach asks for nothing (found on the next check instead)', 1 === count( $sent ) && ! isset( $sent[0]['payload']['notify_url'] ) && ! isset( $sent[0]['payload']['notify_duplicates'] ) );
+$GLOBALS['home'] = 'https://shop.example/';
+
+$refuse = new_order( 902 );
+p2flux_test_respond( '/v1/payments', static function ( $payload ) use ( $echo ) {
+	return ! empty( $payload['notify_duplicates'] ) ? array( 400, array( 'error' => 'INVALID_REQUEST' ) ) : $echo( $payload );
+} );
+p2flux_test_reset_calls();
+$made = P2Flux_WC_Payments::ensure_intent( $refuse, P2Flux_WC_Networks::one_time_context( $refuse, $both, TRON_PRICE, '1', 'test' ) );
+$sent = p2flux_test_calls( '/v1/payments' );
+check( 'B: an API that refuses the opt-in still gets the payment, without it', is_array( $made ) && ! isset( end( $sent )['payload']['notify_duplicates'] ) && empty( P2Flux_WC_Intents::find( $refuse, $made['intent'] )['notify_duplicates'] ) );
+
+$base_only = settings();
+$plain     = new_order( 903 );
+p2flux_test_respond( '/v1/payments', $echo );
+p2flux_test_reset_calls();
+P2Flux_WC_Payments::ensure_intent( $plain, P2Flux_WC_Networks::one_time_context( $plain, $base_only, 5000000, '1', 'test' ) );
+$sent = p2flux_test_calls( '/v1/payments' );
+check( 'Base-only: the payment request carries none of the new fields', 1 === count( $sent ) && array( 'recipient', 'amount', 'merchant_ref', 'contract_version' ) === array_keys( $sent[0]['payload'] ) );
+$both = settings( array( 'networks' => 'both', 'tron_recipient' => TRON_WALLET ) );
+
+// --- E + B: recover answers the winner (paid on Tron) and lists every other payment.
+$dupB = array( 'network' => 'base', 'tx_id' => '0x' . tx( 9001 ), 'amount' => '12.99', 'amount_units' => '12990000', 'at' => time() - 60, 'refund_reference' => 'base:0x' . tx( 9001 ) );
+$dupT = array( 'network' => 'tron', 'tx_id' => tx( 9002 ), 'amount' => '13.00', 'amount_units' => '13000000', 'at' => time() - 30, 'refund_reference' => 'tron:' . tx( 9002 ) );
+$won  = array( 'found' => true, 'valid' => true, 'network' => 'tron', 'tx_hash' => '0x' . tx( 900 ), 'amount' => '12.99', 'gas_payment_mode' => 'native', 'refund_reference' => 'tron:' . tx( 900 ), 'duplicates' => array( $dupB, $dupT ) );
+p2flux_test_respond( '/v1/payments/recover', $won );
+$GLOBALS['wc_refunds'] = array();
+$total                 = $d->get_total();
+P2Flux_WC_Jobs::recover_order( 900 );
+$paid_status = $d->get_status();
+$all         = P2Flux_WC_Duplicates::all( $d );
+check( 'E: paid once, by the winner, its refund reference kept', $d->is_paid() && '0x' . tx( 900 ) === $d->get_meta( '_p2flux_tx_hash' ) && 'tron:' . tx( 900 ) === $d->get_meta( '_p2flux_refund_reference' ) && 1 === count( array_filter( $d->notes, static function ( $n ) { return false !== strpos( $n, 'verified on chain' ); } ) ) );
+check( 'B: each duplicate recorded on its own refund reference, with network, transaction and amount received', 2 === count( $all ) && 'base' === $all[ 'base:0x' . tx( 9001 ) ]['network'] && '0x' . tx( 9001 ) === $all[ 'base:0x' . tx( 9001 ) ]['tx'] && 13000000 === $all[ 'tron:' . tx( 9002 ) ]['units'] && tx( 9002 ) === $all[ 'tron:' . tx( 9002 ) ]['tx'] && $I900 === $all[ 'tron:' . tx( 9002 ) ]['intent'] );
+check( 'B: flagged "Duplicate payment received - refund due", one note each', '1' === (string) $d->get_meta( P2Flux_WC_Duplicates::FLAG ) && 2 === dup_notes( $d ) );
+check( 'B: the order total is untouched and nothing was refunded in WooCommerce', $total === $d->get_total() && 0 === count( $GLOBALS['wc_refunds'] ) && '' === (string) $d->get_meta( '_p2flux_unexpected_payment' ) );
+P2Flux_WC_Payments::observe( $d, $I900, $won );
+P2Flux_WC_Payments::observe( $d, $I900, array( 'duplicates' => array( array( 'network' => 'tron', 'tx_id' => tx( 900 ), 'amount_units' => '12990000', 'refund_reference' => 'tron:' . tx( 900 ) ) ) ) );
+check( 'B: the same list again changes nothing; the order\'s own payment is never its duplicate', 2 === count( P2Flux_WC_Duplicates::all( $d ) ) && 2 === dup_notes( $d ) && $paid_status === $d->get_status() );
+P2Flux_WC_Payments::settle( $d, $I900, array( 'tx_hash' => '0x' . tx( 9001 ), 'amount' => '12.99', 'network' => 'base' ) );
+check( 'B: settling a listed duplicate never pays the order again nor records it twice', 1 === count( array_filter( $d->notes, static function ( $n ) { return false !== strpos( $n, 'verified on chain' ); } ) ) && '' === (string) $d->get_meta( '_p2flux_unexpected_payment' ) );
+
+// The P2Flux box shows them, each with its own refund.
+ob_start();
+( new ReflectionMethod( 'P2Flux_WC_Admin', 'render_duplicates' ) )->invoke( null, $d );
+$box = ob_get_clean();
+check( 'B: the box says "refund due" and lists network, amount, reference and a "Refund duplicate" per payment', false !== strpos( $box, 'Duplicate payment received - refund due' ) && 2 === substr_count( $box, 'p2flux-dup-refund' ) && false !== strpos( $box, 'tron:' . tx( 9002 ) ) && false !== strpos( $box, '13.00 USDT' ) && false !== strpos( $box, 'data-network="tron"' ) );
+ob_start();
+( new ReflectionMethod( 'P2Flux_WC_Admin', 'render_duplicates' ) )->invoke( null, $plain );
+check( 'Base-only: an order without duplicates shows nothing new', '' === ob_get_clean() && '' === (string) $plain->get_meta( P2Flux_WC_Duplicates::META ) );
+
+// --- A + F: a duplicate refunded by its reference, recorded on the duplicate only.
+p2flux_test_respond( '/v1/refunds/prepare', array( 'refund_token' => 'p2r1.k1.dup.mac', 'refund_amount' => '12.99' ) );
+p2flux_test_reset_calls();
+$p    = P2Flux_WC_Duplicates::prepare( $d, 'base:0x' . tx( 9001 ) );
+$sent = p2flux_test_calls( '/v1/refunds/prepare' );
+check( 'A: a Base duplicate is prepared by its reference, its own amount, no wallet signature', is_array( $p ) && 1 === count( $sent ) && array( 'intent' => $I900, 'refund_reference' => 'base:0x' . tx( 9001 ), 'amount' => '12990000' ) === $sent[0]['payload'] && 0 === count( p2flux_test_calls( '/tron/v1/merchant-token' ) ) && false !== strpos( $p['url'], '/#/refund/p2r1.k1.dup.mac' ) );
+$twice = P2Flux_WC_Duplicates::prepare( $d, 'base:0x' . tx( 9001 ) );
+check( 'A: reserved before the call: a second click is refused without asking', is_wp_error( $twice ) && 'p2flux_reserved' === $twice->get_error_code() && 1 === count( p2flux_test_calls( '/v1/refunds/prepare' ) ) && P2Flux_WC_Duplicates::RESERVED === P2Flux_WC_Duplicates::all( $d )[ 'base:0x' . tx( 9001 ) ]['status'] );
+check( 'A: the order\'s own refund state is untouched', '' === P2Flux_WC_Refunds::state( $d )['status'] );
+p2flux_test_respond( '/v1/refunds/verify', array( 'status' => 'REFUNDED', 'refund_tx_hash' => '0x' . tx( 9011 ) ) );
+$v     = P2Flux_WC_Duplicates::verify( $d, 'base:0x' . tx( 9001 ), '0x' . tx( 9011 ) );
+$asked = p2flux_test_calls( '/v1/refunds/verify' );
+check( 'A: verified on the duplicate\'s reference and amount', is_array( $v ) && 'refunded' === $v['status'] && 'base:0x' . tx( 9001 ) === end( $asked )['payload']['refund_reference'] && '12990000' === end( $asked )['payload']['refund_amount'] );
+check( 'B: recorded on the duplicate, never as a WooCommerce refund; the order unchanged', P2Flux_WC_Duplicates::REFUNDED === P2Flux_WC_Duplicates::all( $d )[ 'base:0x' . tx( 9001 ) ]['status'] && 0 === count( $GLOBALS['wc_refunds'] ) && $total === $d->get_total() && $paid_status === $d->get_status() );
+check( 'B: still flagged while the other duplicate is due', '1' === (string) $d->get_meta( P2Flux_WC_Duplicates::FLAG ) );
+check( 'A: a refunded duplicate cannot be prepared again', is_wp_error( P2Flux_WC_Duplicates::prepare( $d, 'base:0x' . tx( 9001 ) ) ) );
+
+$TREF = 'tron:' . tx( 9002 );
+p2flux_test_reset_calls();
+$no = P2Flux_WC_Duplicates::prepare( $d, $TREF );
+check( 'A: a USDT duplicate needs the Tron wallet\'s signature; nothing asked, nothing reserved', is_wp_error( $no ) && 'p2flux_tron_wallet' === $no->get_error_code() && 0 === count( p2flux_test_calls() ) && P2Flux_WC_Duplicates::DUE === P2Flux_WC_Duplicates::all( $d )[ $TREF ]['status'] );
+$proof = array( 'wallet' => TRON_WALLET, 'signature' => $sig, 'issued_at' => (string) time() );
+p2flux_test_respond( '/v1/refunds/prepare', array( 'error' => 'REFUND_IN_PROGRESS', 'action' => 'WAIT', 'reason' => 'REFUND_EXECUTING', 'refund_amount_units' => '6000000', 'expires_at' => time() + 600, 'reserved' => true ), 409 );
+$open = P2Flux_WC_Duplicates::prepare( $d, $TREF, $proof );
+check( 'F: REFUND_IN_PROGRESS shows the open refund (amount, a page sending it), prepares nothing new', is_wp_error( $open ) && 'p2flux_refund_in_progress' === $open->get_error_code() && false !== strpos( $open->get_error_message(), '6.00 USDT' ) && false !== strpos( $open->get_error_message(), 'refund page is sending it' ) );
+check( 'F: asked once (no blind retry), with the Tron wallet\'s token; the duplicate is due again', 1 === count( p2flux_test_calls( '/v1/refunds/prepare' ) ) && 'p2m1.tok' === p2flux_test_calls( '/v1/refunds/prepare' )[0]['headers']['p2flux-merchant-token'] && P2Flux_WC_Duplicates::DUE === P2Flux_WC_Duplicates::all( $d )[ $TREF ]['status'] );
+p2flux_test_respond( '/v1/refunds/prepare', array( 'refund_token' => 'p2trefund1.k1.t.mac', 'network' => 'tron' ) );
+$p = P2Flux_WC_Duplicates::prepare( $d, $TREF, $proof );
+check( 'A: the USDT duplicate is prepared by its tron: reference, 13.00 USDT', is_array( $p ) && $TREF === end( $GLOBALS['p2flux_test_calls'] )['payload']['refund_reference'] && '13000000' === end( $GLOBALS['p2flux_test_calls'] )['payload']['amount'] );
+p2flux_test_respond( '/v1/refunds/verify', array( 'status' => 'NOT_REFUNDED' ) );
+$odd = P2Flux_WC_Duplicates::verify( $d, $TREF, tx( 9013 ) );
+check( 'A: any answer but REFUNDED records nothing as refunded', is_wp_error( $odd ) && P2Flux_WC_Duplicates::MISMATCH === P2Flux_WC_Duplicates::all( $d )[ $TREF ]['status'] );
+p2flux_test_respond( '/v1/refunds/verify', array( 'error' => 'REFUND_TRANSACTION_MISMATCH' ), 400 );
+$miss = P2Flux_WC_Duplicates::verify( $d, $TREF, tx( 9012 ) );
+check( 'A: a transfer P2Flux does not match: MISMATCH with a note, nothing recorded', is_wp_error( $miss ) && P2Flux_WC_Duplicates::MISMATCH === P2Flux_WC_Duplicates::all( $d )[ $TREF ]['status'] && '1' === (string) $d->get_meta( P2Flux_WC_Duplicates::FLAG ) );
+check( 'A: then no second refund can be prepared, only Re-check', 'p2flux_mismatch_open' === P2Flux_WC_Duplicates::prepare( $d, $TREF, $proof )->get_error_code() );
+p2flux_test_respond( '/v1/refunds/verify', array( 'status' => 'REFUNDED', 'network' => 'tron' ) );
+$v = P2Flux_WC_Duplicates::verify( $d, $TREF, '' );
+check( 'A: Re-check asks about the stored transfer; refunded, the flag goes', is_array( $v ) && '0x' . tx( 9012 ) === end( $GLOBALS['p2flux_test_calls'] )['payload']['refund_tx_hash'] && '' === (string) $d->get_meta( P2Flux_WC_Duplicates::FLAG ) && 0 === count( $GLOBALS['wc_refunds'] ) );
+
+// F on the order's own refund.
+$f = new_order( 910 );
+foreach ( array( '_p2flux_env' => 'test', '_p2flux_tx_hash' => '0x' . tx( 910 ), '_p2flux_settled_intent' => 'p2f1.k1.f-910.mac', '_p2flux_paid_units' => 5000000, '_p2flux_recipient' => BASE_WALLET ) as $k => $val ) {
+	$f->update_meta_data( $k, $val );
+}
+p2flux_test_respond( '/v1/refunds/prepare', array( 'error' => 'REFUND_IN_PROGRESS', 'action' => 'WAIT', 'reason' => 'REFUND_SENT_UNRECORDED', 'refund_amount_units' => '2000000', 'expires_at' => time() - 60, 'reconcile_after' => time() + 600, 'reserved' => false, 'refund_tx_hash' => '0x' . tx( 9101 ) ), 409 );
+p2flux_test_reset_calls();
+$open = P2Flux_WC_Refunds::prepare( $f );
+check( 'F: the order\'s refund shows the open one (2.00 USDC, the transfer already seen), asked once, nothing reserved', is_wp_error( $open ) && 'p2flux_refund_in_progress' === $open->get_error_code() && false !== strpos( $open->get_error_message(), '2.00 USDC' ) && false !== strpos( $open->get_error_message(), tx( 9101 ) ) && 1 === count( p2flux_test_calls( '/v1/refunds/prepare' ) ) && '' === P2Flux_WC_Refunds::state( $f )['status'] );
+
+// --- B: a losing verify (the browser reported the second payment) records it from the order's recover.
+p2flux_test_respond( '/v1/payments/verify', array( 'valid' => false, 'code' => 'PAYMENT_ALREADY_PROCESSED', 'refund_reference' => 'base:0x' . tx( 9004 ) ) );
+p2flux_test_respond( '/v1/payments/recover', array( 'duplicates' => array( array( 'network' => 'base', 'tx_id' => '0x' . tx( 9004 ), 'amount_units' => '12990000', 'refund_reference' => 'base:0x' . tx( 9004 ) ) ) ) + $won );
+$r = P2Flux_WC_Payments::verify( $d, $I900, '0x' . tx( 9004 ) );
+check( 'B: a second payment the browser reported is recorded for a refund, never applied', 'rejected' === $r['status'] && isset( P2Flux_WC_Duplicates::all( $d )[ 'base:0x' . tx( 9004 ) ] ) && '1' === (string) $d->get_meta( P2Flux_WC_Duplicates::FLAG ) && $paid_status === $d->get_status() );
+
+// --- B webhook: payment.duplicate is asked again and recorded; never a payment.
+$client = P2Flux_WC_Client::for_environment( 'test' );
+$event  = array( 'id' => 'evt_1', 'type' => 'payment.duplicate', 'data' => array( 'intent' => $I900, 'reference' => $REF900, 'network' => 'base', 'tx_hash' => '0x' . tx( 9005 ), 'refund_reference' => 'base:0x' . tx( 9005 ) ) );
+p2flux_test_respond( '/v1/payments/recover', array( 'duplicates' => array( array( 'network' => 'base', 'tx_id' => '0x' . tx( 9005 ), 'amount_units' => '12990000', 'refund_reference' => 'base:0x' . tx( 9005 ) ) ) ) + $won );
+$notes = count( $d->notes );
+check( 'B: payment.duplicate checked with recover: 200, recorded once', 200 === P2Flux_WC_Webhook::route( null, $d, $event, $client ) && isset( P2Flux_WC_Duplicates::all( $d )[ 'base:0x' . tx( 9005 ) ] ) && $notes + 1 === count( $d->notes ) );
+check( 'B: sent again: nothing new', 200 === P2Flux_WC_Webhook::route( null, $d, $event, $client ) && $notes + 1 === count( $d->notes ) );
+p2flux_test_respond( '/v1/payments/recover', array( 'duplicates' => array(), 'duplicates_incomplete' => true ) + $won );
+$e2 = array( 'data' => array( 'tx_hash' => '0x' . tx( 9006 ) ) + $event['data'] ) + $event;
+check( 'B: the other network unreadable: 503 (sent again later), nothing recorded', 503 === P2Flux_WC_Webhook::route( null, $d, $e2, $client ) && ! isset( P2Flux_WC_Duplicates::all( $d )[ 'base:0x' . tx( 9006 ) ] ) );
+p2flux_test_respond( '/v1/payments/recover', $won );
+check( 'B: an event recover does not confirm is not recorded', 200 === P2Flux_WC_Webhook::route( null, $d, $e2, $client ) && ! isset( P2Flux_WC_Duplicates::all( $d )[ 'base:0x' . tx( 9006 ) ] ) );
+$forged = array( 'data' => array( 'reference' => '0x' . str_repeat( '91', 32 ) ) + $event['data'] ) + $event;
+p2flux_test_reset_calls();
+check( 'B: an event naming another order is not asked about', 200 === P2Flux_WC_Webhook::route( null, $d, $forged, $client ) && 0 === count( p2flux_test_calls() ) );
+p2flux_test_reset_calls();
+check( 'Base-only: a one-time order that never opted in: 200, no API call', 200 === P2Flux_WC_Webhook::route( null, $plain, $event, $client ) && 0 === count( p2flux_test_calls() ) );
+
+$mixed = new_order( 904 );
+P2Flux_WC_Intents::add( $mixed, array( 'intent' => intent_token( '0x' . str_repeat( '94', 32 ) ), 'reference' => '0x' . str_repeat( '94', 32 ), 'units' => TRON_PRICE, 'expires' => time() + 3600, 'environment' => 'test' ) );
+P2Flux_WC_Intents::add( $mixed, array( 'intent' => intent_token( '0x' . str_repeat( '95', 32 ) ), 'reference' => '0x' . str_repeat( '95', 32 ), 'units' => TRON_PRICE, 'expires' => time() + 3600, 'environment' => 'test', 'notify_duplicates' => true ) );
+$e94 = array( 'data' => array( 'intent' => intent_token( '0x' . str_repeat( '94', 32 ) ), 'reference' => '0x' . str_repeat( '94', 32 ) ) + $event['data'] ) + $event;
+p2flux_test_reset_calls();
+check( 'B: an event for an intent that did not opt in is ignored, even on an order that did', 200 === P2Flux_WC_Webhook::route( null, $mixed, $e94, $client ) && 0 === count( p2flux_test_calls() ) && array() === P2Flux_WC_Duplicates::all( $mixed ) );
+
+// --- G: the real Tron payment window.
+$g = new_order( 920 );
+$g->update_meta_data( '_p2flux_expires_at', 1000 );
+P2Flux_WC_Payments::observe( $g, 'p2t2.g', array( 'found' => false, 'window' => 'not_started', 'start_by' => 5000 ) );
+check( 'G: "not started" invents no window', 1000 === (int) $g->get_meta( '_p2flux_expires_at' ) );
+P2Flux_WC_Payments::observe( $g, 'p2f1.g', array( 'found' => false, 'expires_at' => 9000 ) );
+check( 'G: an answer without a window (Base) never moves it', 1000 === (int) $g->get_meta( '_p2flux_expires_at' ) );
+P2Flux_WC_Payments::observe( $g, 'p2t2.g', array( 'found' => false, 'window' => 'open', 'expires_at' => 4000, 'watch_until' => 90400 ) );
+check( 'G: a window P2Flux extended (a part payment) moves the order\'s wait', 4000 === (int) $g->get_meta( '_p2flux_expires_at' ) );
+P2Flux_WC_Payments::observe( $g, 'p2t2.g', array( 'found' => false, 'window' => 'closed', 'expires_at' => 3000 ) );
+check( 'G: never shortened', 4000 === (int) $g->get_meta( '_p2flux_expires_at' ) );
+
+// --- H: a second subscription of one Tron setup is never stored, never charged; recorded for a refund.
+settings( array( 'networks' => 'tron', 'tron_recipient' => TRON_WALLET ) );
+$hs  = p2flux_test_register_subscription( new P2Flux_Test_Subscription( 930, 'pending' ) );
+$hp  = p2flux_test_register_order( new P2Flux_Suite_Order( 1930, 'pending' ) );
+$hs->related = array( 1930 );
+$hs->update_meta_data( '_p2flux_env', 'test' );
+$hsalt = '0x' . str_repeat( '6a', 32 );
+P2Flux_WC_Auth_History::set_pending( $hs, array( 'purpose' => 'initial', 'setup_token' => 'p2tsetup1.h', 'salt' => $hsalt, 'expires' => time() + 3600, 'reuse_until' => time() + 3000, 'units' => 12990000, 'period' => 86400, 'recipient' => TRON_WALLET, 'environment' => 'test', 'order_id' => 1930, 'network' => 'tron', 'max_fee_units' => 5000000 ) );
+$hp->update_meta_data( '_p2flux_env', 'test' );
+$ORIG = '0x' . str_repeat( 'c1', 32 );
+$DUPS = '0x' . str_repeat( 'd2', 32 );
+$hcap = tron_capability( array( 'v' => 1, 'recipient' => '0x41aa', 'amount' => '12990000', 'period' => 86400, 'start' => time(), 'end' => 0, 'salt' => $hsalt, 'payer' => '0x41dd' ) );
+p2flux_test_reset_calls();
+$code = P2Flux_WC_Webhook::route( $hs, $hp, array( 'type' => 'subscription.created', 'data' => array( 'network' => 'tron', 'subscription_id' => $DUPS, 'subscription' => $hcap, 'payer' => 'TPayerDuplicate', 'amount' => '12.99', 'duplicate_of' => $ORIG ) ), $client );
+check( 'H: subscription.created with duplicate_of, before the original was stored: never stored, nothing asked', 200 === $code && null === P2Flux_WC_Auth_History::active( $hs ) && null === P2Flux_WC_Auth_History::get( $hs, $DUPS ) && 0 === count( p2flux_test_calls() ) && ! $hp->is_paid() );
+$hd = P2Flux_WC_Duplicates::all( $hp )[ 'sub:' . $DUPS ] ?? array();
+check( 'H: flagged on the signup order: original and duplicate named, refund due', 'subscription' === ( $hd['kind'] ?? '' ) && $ORIG === $hd['duplicate_of'] && 'TPayerDuplicate' === $hd['payer'] && '1' === (string) $hp->get_meta( P2Flux_WC_Duplicates::FLAG ) && 1 === dup_notes( $hp ) );
+$code = P2Flux_WC_Webhook::route( $hs, $hp, array( 'type' => 'subscription.charged', 'data' => array( 'network' => 'tron', 'subscription_id' => $DUPS, 'period_index' => 0, 'tx_id' => tx( 9301 ), 'net' => '12.8601', 'fee' => '0.1299', 'duplicate_of' => $ORIG ) ), $client );
+$hd   = P2Flux_WC_Duplicates::all( $hp )[ 'sub:' . $DUPS ];
+check( 'H: its charge event adds the transaction and what the merchant received (200, not "send again"), still one note', 200 === $code && tx( 9301 ) === $hd['tx'] && 12860100 === $hd['units'] && 12990000 === $hd['paid_units'] && 1 === dup_notes( $hp ) && 0 === count( p2flux_test_calls() ) );
+ob_start();
+( new ReflectionMethod( 'P2Flux_WC_Admin', 'render_duplicates' ) )->invoke( null, $hp );
+$box = ob_get_clean();
+check( 'H: the box offers no P2Flux refund (Tron has none for subscriptions) but "Record refund", and shows 12.8601 USDT received', false === strpos( $box, 'p2flux-dup-refund' ) && false !== strpos( $box, 'p2flux-dup-record' ) && false !== strpos( $box, '12.8601 USDT' ) && false !== strpos( $box, $ORIG ) );
+p2flux_test_respond( '/v1/refunds/prepare', array( 'refund_token' => 'p2r1.k1.any.mac' ) );
+p2flux_test_reset_calls();
+check( 'H: P2Flux_WC_Duplicates::prepare refuses it, asking nothing (no refund architecture for it)', is_wp_error( P2Flux_WC_Duplicates::prepare( $hp, 'sub:' . $DUPS ) ) && 0 === count( p2flux_test_calls() ) && P2Flux_WC_Duplicates::DUE === P2Flux_WC_Duplicates::all( $hp )[ 'sub:' . $DUPS ]['status'] );
+check( 'H: a bad refund id is refused', is_wp_error( P2Flux_WC_Duplicates::record_manual( $hp, 'sub:' . $DUPS, 'nope' ) ) && '1' === (string) $hp->get_meta( P2Flux_WC_Duplicates::FLAG ) );
+$via = ajax( 'duplicate_record', array( 'order_id' => '1930', 'nonce' => 'x', 'ref' => 'sub:' . $DUPS, 'refund_tx_hash' => 'nope' ) );
+check( 'H: the admin endpoint passes the reference and refuses a bad id', false === $via['success'] && '1' === (string) $hp->get_meta( P2Flux_WC_Duplicates::FLAG ) );
+$rec = P2Flux_WC_Duplicates::record_manual( $hp, 'sub:' . $DUPS, tx( 9302 ) );
+check( 'H: the merchant\'s refund recorded as evidence (said unverified); the flag goes', is_array( $rec ) && tx( 9302 ) === P2Flux_WC_Duplicates::all( $hp )[ 'sub:' . $DUPS ]['refund_tx'] && '' === (string) $hp->get_meta( P2Flux_WC_Duplicates::FLAG ) && false !== strpos( end( $hp->notes ), 'did not check' ) );
+
+$stop = P2Flux_WC_Renewal::decide( \P2FluxWC\Vendor\P2Flux\ChargeResult::fromArray( array( 'status' => 'PERMISSION_REVOKED', 'action' => 'STOP_SUBSCRIPTION', 'reason' => 'DUPLICATE_SETUP_USE', 'duplicate_of' => $ORIG ), 'tron' ) );
+check( 'H: a charge P2Flux refuses as DUPLICATE_SETUP_USE stops the subscription, saying why', 'cancel' === $stop['outcome'] && false !== strpos( $stop['note'], 'second subscription' ) && false !== strpos( $stop['note'], $ORIG ) );
+$plain_stop = P2Flux_WC_Renewal::decide( \P2FluxWC\Vendor\P2Flux\ChargeResult::fromArray( array( 'status' => 'PERMISSION_REVOKED', 'action' => 'STOP_SUBSCRIPTION' ) ) );
+check( 'Base: a plain revocation keeps its 1.4.0 note', 'The customer revoked this authorization on chain. No further charges are possible.' === $plain_stop['note'] );
+
+// --- D: the setup's outcome (by-setup), for signups whose webhook never came.
+$byset = array( 'network' => 'tron', 'subscribed' => true, 'state' => 'active', 'subscription_id' => $ORIG, 'setup_expires_at' => time() - 60, 'first_charge' => array( 'tx_id' => tx( 9310 ), 'tx_hash' => '0x' . tx( 9310 ), 'amount' => '12.99', 'net' => '12.8601' ), 'duplicates' => array( array( 'subscription_id' => '0x' . str_repeat( 'd3', 32 ), 'state' => 'active', 'duplicate_of' => $ORIG, 'first_charge' => array( 'tx_id' => tx( 9311 ), 'amount' => '12.99', 'net' => '12.8601' ) ) ) );
+p2flux_test_respond( '/tron/v1/subscriptions/by-setup', $byset );
+$lost = lost_signup( 1960, P2Flux_WC_Jobs::ABANDON_AFTER + 60 );
+p2flux_test_reset_calls();
+check( 'D: a week-old unreported signup that P2Flux reports PAID is never cancelled', false === P2Flux_WC_Lifecycle::cancel_unpaid( true, $lost ) && ! $lost->get_meta( '_p2flux_auto_cancelled' ) && $ORIG === $lost->get_meta( '_p2flux_setup_paid' ) );
+$asked = p2flux_test_calls( '/tron/v1/subscriptions/by-setup' );
+check( 'D: asked by the setup token alone (no merchant token)', 1 === count( $asked ) && array( 'setup' => 'p2tsetup1.z' ) === $asked[0]['payload'] && ! isset( $asked[0]['headers']['p2flux-merchant-token'] ) );
+check( 'D: the order says it is paid and how to get its details, once; a person is told', 1 === count( array_filter( $lost->notes, static function ( $n ) { return false !== strpos( $n, 'signup is PAID' ) && false !== strpos( $n, tx( 9310 ) ); } ) ) && $lost->get_meta( '_p2flux_needs_attention' ) );
+$ld = P2Flux_WC_Duplicates::all( $lost )[ 'sub:0x' . str_repeat( 'd3', 32 ) ] ?? array();
+check( 'D+H: a duplicate it lists is recorded with both transactions and the amount received', tx( 9311 ) === ( $ld['tx'] ?? '' ) && tx( 9310 ) === ( $ld['original_tx'] ?? '' ) && 12860100 === ( $ld['units'] ?? 0 ) );
+p2flux_test_reset_calls();
+P2Flux_WC_Lifecycle::cancel_unpaid( true, $lost );
+check( 'D: not asked again once known', 0 === count( p2flux_test_calls( '/tron/v1/subscriptions/by-setup' ) ) );
+check( 'D: "Check again" says it is paid and never to ask the customer to pay again', false !== strpos( P2Flux_WC_Jobs::check_tron_signup( $lost ), 'never ask the customer to pay again' ) );
+check( 'D: and the order note is still said once', 1 === count( array_filter( $lost->notes, static function ( $n ) { return false !== strpos( $n, 'signup is PAID' ); } ) ) );
+
+p2flux_test_respond( '/tron/v1/subscriptions/by-setup', array( 'error' => 'RPC_ERROR' ), 503 );
+$flaky = lost_signup( 1961, P2Flux_WC_Jobs::ABANDON_AFTER + 60 );
+check( 'D: P2Flux cannot say right now: not cancelled this time, nothing flagged', false === P2Flux_WC_Lifecycle::cancel_unpaid( true, $flaky ) && ! $flaky->get_meta( '_p2flux_setup_paid' ) && ! $flaky->get_meta( '_p2flux_auto_cancelled' ) );
+p2flux_test_respond( '/tron/v1/subscriptions/by-setup', array( 'network' => 'tron', 'subscribed' => false, 'state' => 'none', 'setup_expires_at' => time() - 60 ) );
+check( 'D: P2Flux says it was never signed: cancelled as before', true === P2Flux_WC_Lifecycle::cancel_unpaid( true, $flaky ) && $flaky->get_meta( '_p2flux_auto_cancelled' ) );
+$young = lost_signup( 1962, DAY_IN_SECONDS );
+p2flux_test_reset_calls();
+check( '"Check again": "not signed" said plainly', false !== strpos( P2Flux_WC_Jobs::check_tron_signup( $young ), 'was not signed' ) );
+p2flux_test_respond( '/tron/v1/subscriptions/by-setup', array( 'network' => 'tron', 'subscribed' => false, 'state' => 'pending', 'subscription_id' => $ORIG, 'setup_expires_at' => time() - 60 ) );
+check( '"Check again": signed, first payment not confirmed yet', false !== strpos( P2Flux_WC_Jobs::check_tron_signup( $young ), 'not seen (or not confirmed) yet' ) && ! $young->get_meta( '_p2flux_setup_paid' ) );
+
+// Redelivery: the store's Tron wallet signs; the same event is sent again.
+$young->update_meta_data( '_p2flux_recipient', TRON_WALLET );
+p2flux_test_reset_calls();
+check( 'D: redelivery needs the Tron wallet\'s signature: nothing asked without it', is_wp_error( P2Flux_WC_Jobs::redeliver_tron_signup( $young, array() ) ) && 0 === count( p2flux_test_calls() ) );
+p2flux_test_respond( '/tron/v1/subscriptions/redeliver', array( 'network' => 'tron', 'subscription_id' => $ORIG, 'event_id' => 'evt_x', 'queued' => true ) );
+$said  = P2Flux_WC_Jobs::redeliver_tron_signup( $young, $proof );
+$asked = p2flux_test_calls( '/tron/v1/subscriptions/redeliver' );
+check( 'D: redeliver asks for the setup\'s event with the wallet\'s token, once', is_string( $said ) && 1 === count( $asked ) && array( 'setup' => 'p2tsetup1.z' ) === $asked[0]['payload'] && 'p2m1.tok' === $asked[0]['headers']['p2flux-merchant-token'] );
+p2flux_test_respond( '/tron/v1/subscriptions/redeliver', array( 'error' => 'PERMISSION_NOT_FOUND', 'reason' => 'NOT_SUBSCRIBED' ), 404 );
+$no = P2Flux_WC_Jobs::redeliver_tron_signup( $young, $proof );
+check( 'D: NOT_SUBSCRIBED said plainly', is_wp_error( $no ) && false !== strpos( $no->get_error_message(), 'no paid and confirmed subscription' ) );
+
+// A replacement setup is never made while the earlier one is paid (it would charge twice).
+p2flux_test_respond( '/tron/v1/subscriptions/by-setup', $byset );
+$rs  = p2flux_test_register_subscription( new P2Flux_Test_Subscription( 970, 'pending' ) );
+$ro  = p2flux_test_register_order( new P2Flux_Suite_Order( 1970, 'pending' ) );
+$rs->related = array( 1970 );
+P2Flux_WC_Auth_History::set_pending( $rs, array( 'purpose' => 'initial', 'setup_token' => 'p2tsetup1.r', 'salt' => '0x1', 'expires' => time() - 60, 'reuse_until' => time() - 200, 'units' => 12990000, 'period' => 86400, 'recipient' => TRON_WALLET, 'environment' => 'test', 'order_id' => 1970, 'network' => 'tron' ) );
+$may = P2Flux_WC_Jobs::may_replace_tron_setup( $ro, $rs );
+check( 'H: no replacement Tron setup while the earlier one is paid; the customer is told not to pay again', is_wp_error( $may ) && 'p2flux_already_subscribed' === $may->get_error_code() && $ro->get_meta( '_p2flux_setup_paid' ) );
+p2flux_test_respond( '/tron/v1/subscriptions/by-setup', array( 'network' => 'tron', 'subscribed' => false, 'state' => 'pending', 'setup_expires_at' => time() - 60 ) );
+check( 'H: a customer who switched wallets before paying gets a new setup', true === P2Flux_WC_Jobs::may_replace_tron_setup( $ro, $rs ) );
+p2flux_test_respond( '/tron/v1/subscriptions/by-setup', array( 'error' => 'RPC_ERROR' ), 503 );
+check( 'H: not knowing is not "unpaid": try again later', is_wp_error( P2Flux_WC_Jobs::may_replace_tron_setup( $ro, $rs ) ) );
+$bs = p2flux_test_register_subscription( new P2Flux_Test_Subscription( 971, 'pending' ) );
+P2Flux_WC_Auth_History::set_pending( $bs, array( 'purpose' => 'initial', 'setup_token' => 'p2fsetup1.b', 'salt' => '0x2', 'expires' => time() - 60, 'units' => 12990000, 'period' => 86400, 'recipient' => BASE_WALLET, 'environment' => 'test' ) );
+p2flux_test_reset_calls();
+check( 'Base: a Base setup is replaced exactly as before, nothing asked', true === P2Flux_WC_Jobs::may_replace_tron_setup( $ro, $bs ) && 0 === count( p2flux_test_calls() ) );
 
 // =================================================================================================
 echo "\nBase-only stores keep their 1.4.0 strings (translations)\n";

@@ -29,6 +29,7 @@ require __DIR__ . '/../includes/class-p2flux-wc-intents.php';
 require __DIR__ . '/../includes/class-p2flux-wc-sponsorship.php';
 require __DIR__ . '/../includes/class-p2flux-wc-checkout-page.php';
 require __DIR__ . '/../includes/class-p2flux-wc-refunds.php';
+require __DIR__ . '/../includes/class-p2flux-wc-duplicates.php';
 require __DIR__ . '/../includes/class-p2flux-wc-payments.php';
 require __DIR__ . '/../includes/class-p2flux-wc-ajax.php';
 
