@@ -36,6 +36,7 @@ require __DIR__ . '/../includes/class-p2flux-wc-activation.php';
 require __DIR__ . '/../includes/class-p2flux-wc-webhook.php';
 require __DIR__ . '/../includes/class-p2flux-wc-ajax.php';
 require __DIR__ . '/../includes/class-p2flux-wc-lifecycle.php';
+require __DIR__ . '/../includes/class-p2flux-wc-admin.php';
 
 $failures = 0;
 $checks   = 0;
@@ -80,6 +81,14 @@ function wp_remote_retrieve_body( $response ) {
 function wp_remote_retrieve_response_code( $response ) {
 	return $response['response']['code'];
 }
+function esc_html__( $text, $domain = '' ) {
+	unset( $domain );
+	return htmlspecialchars( (string) $text, ENT_QUOTES );
+}
+function esc_attr__( $text, $domain = '' ) {
+	unset( $domain );
+	return htmlspecialchars( (string) $text, ENT_QUOTES );
+}
 function esc_html( $text ) {
 	return htmlspecialchars( (string) $text, ENT_QUOTES );
 }
@@ -97,6 +106,43 @@ function sanitize_text_field( $value ) {
 }
 function wp_unslash( $value ) {
 	return $value;
+}
+function absint( $value ) {
+	return abs( (int) $value );
+}
+/** wp_send_json_* end the request; here they throw, so a test can read what was sent. */
+class P2Flux_Test_Json extends Exception {
+	/** @var bool */
+	public $success;
+	/** @var mixed */
+	public $data;
+
+	public function __construct( $success, $data ) {
+		parent::__construct( 'json' );
+		$this->success = $success;
+		$this->data    = $data;
+	}
+}
+function check_ajax_referer( $action, $field ) {
+	unset( $action, $field );
+	return 1;
+}
+function wp_send_json_success( $data = null ) {
+	throw new P2Flux_Test_Json( true, $data );
+}
+function wp_send_json_error( $data = null, $status = null ) {
+	unset( $status );
+	throw new P2Flux_Test_Json( false, $data );
+}
+/** Run one AJAX handler and return what it sent. */
+function ajax( $handler, array $post ) {
+	$_POST = $post;
+	try {
+		call_user_func( array( 'P2Flux_WC_Ajax', $handler ) );
+	} catch ( P2Flux_Test_Json $sent ) {
+		return array( 'success' => $sent->success, 'data' => $sent->data );
+	}
+	return array( 'success' => null, 'data' => null );
 }
 $GLOBALS['wc_refunds'] = array();
 function wc_create_refund( $args ) {
@@ -425,17 +471,57 @@ foreach ( array( '_p2flux_env' => 'test', '_p2flux_tx_hash' => '0x' . tx( 825 ),
 }
 $GLOBALS['wc_refunds'] = array();
 p2flux_test_respond( '/tron/v1/refunds/verify', array( 'error' => 'REFUND_TRANSACTION_MISMATCH' ), 400 );
-$miss = P2Flux_WC_Refunds::verify( $hand, tx( 8251 ) );
+$miss = P2Flux_WC_Refunds::verify( $hand, tx( 8259 ), true );
 check( 'a pasted transaction P2Flux does not confirm records nothing', is_wp_error( $miss ) && 0 === count( $GLOBALS['wc_refunds'] ) );
+check( 'definitely not this refund: said so, and the order is as it was (refund and paste still offered)', 'p2flux_not_this_refund' === $miss->get_error_code() && '' === P2Flux_WC_Refunds::state( $hand )['status'] && '' === (string) P2Flux_WC_Refunds::state( $hand )['refund_tx_hash'] );
+foreach ( array( 'REFUND_RECORDED_ELSEWHERE', 'TRANSACTION_REVERTED', 'REFUND_AMOUNT_INVALID' ) as $refusal ) {
+	p2flux_test_respond( '/tron/v1/refunds/verify', array( 'error' => $refusal ), 400 );
+	$miss = P2Flux_WC_Refunds::verify( $hand, tx( 8258 ), true );
+	check( $refusal . ' for a pasted id: not this order\'s refund, nothing written', is_wp_error( $miss ) && 'p2flux_not_this_refund' === $miss->get_error_code() && '' === P2Flux_WC_Refunds::state( $hand )['status'] );
+}
+p2flux_test_respond( '/tron/v1/refunds/verify', array( 'network' => 'tron', 'status' => 'CONFIRMING', 'state' => 'confirming' ) );
+$wait = P2Flux_WC_Refunds::verify( $hand, tx( 8257 ), true );
+check( 'a pasted id P2Flux has not seen yet (CONFIRMING): asked again, but nothing written - a typo never locks the refund', is_array( $wait ) && 'confirming' === $wait['status'] && '' === P2Flux_WC_Refunds::state( $hand )['status'] );
+$GLOBALS['wp_http_fail'] = false;
+p2flux_test_respond( '/tron/v1/refunds/verify', array( 'error' => 'INTERNAL' ), 500 );
+$down = P2Flux_WC_Refunds::verify( $hand, tx( 8257 ), true );
+check( 'P2Flux unavailable for a pasted id: nothing written either', is_wp_error( $down ) && 'p2flux_unavailable' === $down->get_error_code() && '' === P2Flux_WC_Refunds::state( $hand )['status'] );
 p2flux_test_respond( '/tron/v1/refunds/verify', array( 'status' => 'REFUNDED', 'network' => 'tron', 'refund_tx_id' => tx( 8251 ) ) );
-$ok = P2Flux_WC_Refunds::verify( $hand, '' );
+$ok = P2Flux_WC_Refunds::verify( $hand, tx( 8251 ), true );
 check( 'once P2Flux confirms it, it is recorded once, with no prepare and no token', is_array( $ok ) && 'refunded' === $ok['status'] && 1 === count( $GLOBALS['wc_refunds'] ) && 0 === count( p2flux_test_calls( '/tron/v1/merchant-token' ) ) && 0 === count( p2flux_test_calls( '/tron/v1/refunds/prepare' ) ) );
+
+// A transfer the refund page reported that P2Flux says is not the refund: kept for a person (MISMATCH).
+$page = new_order( 827 );
+foreach ( array( '_p2flux_env' => 'test', '_p2flux_tx_hash' => '0x' . tx( 827 ), '_p2flux_settled_intent' => 'p2t2.k1.tron-827.mac', '_p2flux_paid_units' => TRON_PRICE, '_p2flux_recipient' => TRON_WALLET, P2Flux_WC_Networks::PAID_META => 'tron' ) as $k => $val ) {
+	$page->update_meta_data( $k, $val );
+}
+p2flux_test_respond( '/tron/v1/refunds/verify', array( 'error' => 'REFUND_RECORDED_ELSEWHERE' ), 409 );
+$miss = P2Flux_WC_Refunds::verify( $page, tx( 8271 ) );
+check( 'a reported transfer refused for good: MISMATCH with a note, not "could not confirm yet"', is_wp_error( $miss ) && 'p2flux_mismatch' === $miss->get_error_code() && P2Flux_WC_Refunds::MISMATCH === P2Flux_WC_Refunds::state( $page )['status'] );
+p2flux_test_respond( '/tron/v1/refunds/verify', array( 'status' => 'REFUNDED', 'network' => 'tron', 'refund_tx_id' => tx( 8272 ) ) );
+$ok = P2Flux_WC_Refunds::verify( $page, tx( 8272 ), true );
+check( 'the right id pasted afterwards still records the refund', is_array( $ok ) && 'refunded' === $ok['status'] && P2Flux_WC_Refunds::REFUNDED === P2Flux_WC_Refunds::state( $page )['status'] );
+ob_start();
+( new ReflectionMethod( 'P2Flux_WC_Admin', 'render_refund' ) )->invoke( null, $hand, array( 'status' => P2Flux_WC_Refunds::MISMATCH ) + P2Flux_WC_Refunds::state( $hand ), '0x' . tx( 825 ) );
+$box = ob_get_clean();
+check( 'in MISMATCH, a Tron order still offers the paste field next to Re-check', false !== strpos( $box, 'p2flux-refund-recheck' ) && false !== strpos( $box, 'p2flux-refund-paste' ) && false !== strpos( $box, 'p2flux-refund-tx' ) );
 
 // The API refuses the token (revoked, another wallet): nothing reserved, a sentence.
 $again = new_order( 826 );
 foreach ( array( '_p2flux_env' => 'test', '_p2flux_tx_hash' => '0x' . tx( 826 ), '_p2flux_settled_intent' => 'p2t2.k1.tron-826.mac', '_p2flux_paid_units' => TRON_PRICE, '_p2flux_recipient' => TRON_WALLET, P2Flux_WC_Networks::PAID_META => 'tron' ) as $k => $val ) {
 	$again->update_meta_data( $k, $val );
 }
+$GLOBALS['seen_state'] = null;
+p2flux_test_respond(
+	'/tron/v1/merchant-token',
+	static function ( $payload ) use ( $again ) {
+		unset( $payload );
+		$GLOBALS['seen_state'] = P2Flux_WC_Refunds::state( $again )['status'];
+		return array( 400, array( 'error' => 'INVALID_SIGNATURE' ) );
+	}
+);
+P2Flux_WC_Refunds::prepare( $again, $proof );
+check( 'the refund is reserved before the token is asked for (a second click meanwhile is refused)', P2Flux_WC_Refunds::RESERVED === $GLOBALS['seen_state'] && '' === P2Flux_WC_Refunds::state( $again )['status'] );
 p2flux_test_respond( '/tron/v1/merchant-token', array( 'network' => 'tron', 'merchant_token' => 'p2m1.other', 'wallet' => TRON_WALLET, 'expires_at' => time() + 30 * 86400 ) );
 $no = P2Flux_WC_Refunds::prepare( $again, $proof );
 check( 'MERCHANT_TOKEN_REQUIRED: a sentence about the signature, the reservation cleared', is_wp_error( $no ) && 'p2flux_tron_wallet' === $no->get_error_code() && '' === P2Flux_WC_Refunds::state( $again )['status'] );
@@ -643,21 +729,30 @@ P2Flux_WC_Jobs::reconcile( 1847 );
 check( 'the chain showing exactly this period collected settles it', $renewal->is_paid() );
 
 // Network-fee waits stop at the end of the period being collected, never in the next one.
-P2Flux_WC_Auth_History::annotate( $sub, $AUTH, array( 'start' => time() - 9 * 86400 + 120 ) );
+P2Flux_WC_Auth_History::annotate( $sub, $AUTH, array( 'start' => time() - 9 * 86400 + 300 ) );
 P2Flux_WC_Collection::reset( $sub, 'fee_wait' );
 $renewal = renewal_scenario( $sub, 1848 );
 p2flux_test_reset_calls();
 p2flux_test_respond( '/tron/v1/charges', array( 'error' => 'NETWORK_FEE_HIGH', 'retry_after' => 1800 ), 409 );
 P2Flux_WC_Charger::collect( 840, 1848 );
 $jobs = scheduled( 1848, P2Flux_WC_Jobs::RECHARGE );
-check( 'two minutes before the period ends, the retry is at its end, not 30 minutes on', 1 === count( $jobs ) && $jobs[0]['delay'] <= 120 && $jobs[0]['delay'] >= 60 && $renewal->get_meta( '_p2flux_fee_wait_since' ) );
+check( 'five minutes before the period ends, the last retry runs at least two minutes before its end, not 30 minutes on', 1 === count( $jobs ) && $jobs[0]['delay'] <= 300 - 120 && $jobs[0]['delay'] >= 60 && $renewal->get_meta( '_p2flux_fee_wait_since' ) );
+// The retry runs late, after the period ended: the clock now says period 9, the order tried period 8.
+P2Flux_WC_Auth_History::annotate( $sub, $AUTH, array( 'start' => time() - 9 * 86400 - 60 ) );
+p2flux_test_reset_calls();
+$notes = count( $renewal->notes );
+$late  = P2Flux_WC_Charger::collect( 840, 1848 );
+check( 'a retry after its period ended charges nothing (the next period is not this order\'s)', 0 === count( p2flux_test_calls( '/tron/v1/charges' ) ) && 'PERIOD_PASSED' === ( $late['code'] ?? '' ) && ! $renewal->is_paid() );
+check( 'a person is told, once, and period 9 stays free for its own renewal order', $renewal->get_meta( '_p2flux_needs_attention' ) && $notes + 1 === count( $renewal->notes ) && false !== strpos( end( $renewal->notes ), 'period 8 ended' ) && null === P2Flux_WC_Periods::get( $AUTH, 9 ) );
+P2Flux_WC_Charger::collect( 840, 1848 );
+check( 'said once', $notes + 1 === count( $renewal->notes ) && 0 === count( p2flux_test_calls( '/tron/v1/charges' ) ) );
 $r      = \P2FluxWC\Vendor\P2Flux\ChargeResult::fromArray( array( 'error' => 'NETWORK_FEE_HIGH', 'retry_after' => 3600 ), 'tron' );
 $capped = P2Flux_WC_Renewal::decide( $r, array(), time() + 600 );
-check( 'a wait never goes past its deadline', 'pending' === $capped['outcome'] && $capped['delay'] <= 600 );
-$over = P2Flux_WC_Renewal::decide( $r, array(), time() + 30 );
-check( 'at the deadline: failed for a person, no customer email', 'failed' === $over['outcome'] && $over['admin'] && ! $over['notify'] );
+check( 'a wait ends two minutes before its deadline', 'pending' === $capped['outcome'] && $capped['delay'] <= 480 && $capped['delay'] >= 470 );
+$over = P2Flux_WC_Renewal::decide( $r, array(), time() + 170 );
+check( 'under three minutes before the deadline: failed for a person, no customer email', 'failed' === $over['outcome'] && $over['admin'] && ! $over['notify'] );
 $day = P2Flux_WC_Renewal::decide( \P2FluxWC\Vendor\P2Flux\ChargeResult::fromArray( array( 'error' => 'NETWORK_FEE_HIGH', 'retry_after' => 86400 ), 'tron' ), array(), time() + 7200 );
-check( 'retry_after 86400 inside a two-hour window waits two hours at most', $day['delay'] <= 7200 );
+check( 'retry_after 86400 inside a two-hour window waits until two minutes before its end at most', $day['delay'] <= 7080 && $day['delay'] >= 7070 );
 $wallet = P2Flux_WC_Renewal::decide( \P2FluxWC\Vendor\P2Flux\ChargeResult::fromArray( array( 'error' => 'RATE_LIMITED', 'reason' => 'CHARGE_FAILED_ON_CHAIN', 'retry_after' => 3000 ), 'tron' ) );
 check( 'CHARGE_FAILED_ON_CHAIN is the customer\'s wallet: dunning, and the customer is told', 'failed' === $wallet['outcome'] && P2Flux_WC_Collection::DUNNING === $wallet['collection'] && $wallet['notify'] && 'dunning' === $wallet['counter'] );
 $twice = P2Flux_WC_Renewal::decide( \P2FluxWC\Vendor\P2Flux\ChargeResult::fromArray( array( 'error' => 'RATE_LIMITED', 'reason' => 'CHARGE_FAILED_TWICE', 'retry_after' => 86400 ), 'tron' ) );
@@ -670,7 +765,14 @@ check( 'Base RATE_LIMITED is unchanged (transient)', 'pending' === $base['outcom
 // A signed capability of a setup a newer one replaced: on Tron it paid period 0, so it is never dropped silently.
 $parent = wc_get_order( 1840 );
 $notes  = count( $parent->notes );
-$old    = tron_capability( array( 'salt' => '0x' . str_repeat( '77', 32 ) ) + $terms );
+$mine   = array( 'recipient' => P2Flux_WC_Networks::tron_hex( TRON_WALLET ) );
+$other  = tron_capability( array( 'salt' => '0x' . str_repeat( '78', 32 ), 'recipient' => '0x' . str_repeat( '12', 20 ) ) + $terms );
+P2Flux_WC_Webhook::apply( $sub, $parent, $other, null );
+check( 'a setup paying another address is not reported as this order\'s', $notes === count( $parent->notes ) && ! $parent->get_meta( '_p2flux_orphan_setup' ) );
+P2Flux_WC_Webhook::apply( $sub, $parent, tron_capability( array( 'salt' => '0x' . str_repeat( '79', 32 ), 'amount' => '1000000' ) + $mine + $terms ), null );
+P2Flux_WC_Webhook::apply( $sub, $parent, tron_capability( array( 'salt' => '0x' . str_repeat( '7a', 32 ), 'period' => 3600 ) + $mine + $terms ), null );
+check( 'nor one for another amount or period', $notes === count( $parent->notes ) && ! $parent->get_meta( '_p2flux_orphan_setup' ) );
+$old    = tron_capability( array( 'salt' => '0x' . str_repeat( '77', 32 ) ) + $mine + $terms );
 p2flux_test_reset_calls();
 $answer = P2Flux_WC_Webhook::apply( $sub, $parent, $old, null );
 check( 'a replaced setup\'s capability is answered 200 and not stored', 200 === $answer && null === P2Flux_WC_Auth_History::get( $sub, '0x' . str_repeat( '77', 32 ) ) && 0 === count( p2flux_test_calls( '/tron/v1/charges' ) ) );
@@ -705,11 +807,20 @@ check( 'within a day of the setup\'s expiry WooCommerce does not cancel the sign
 $signup->update_meta_data( '_p2flux_expires_at', time() - DAY_IN_SECONDS - 10 );
 $before = count( $signup->notes );
 check( 'after that: still not cancelled', false === P2Flux_WC_Lifecycle::cancel_unpaid( true, $signup ) && ! $signup->get_meta( '_p2flux_auto_cancelled' ) );
-check( 'a note says the customer may have paid, and a person is told', $signup->get_meta( '_p2flux_setup_unconfirmed' ) && $signup->get_meta( '_p2flux_needs_attention' ) && $before + 1 === count( $signup->notes ) && false !== strpos( end( $signup->notes ), 'NOT cancelled' ) );
+check( 'a note says the customer may have paid, and a person is told', $signup->get_meta( '_p2flux_setup_unconfirmed' ) && $signup->get_meta( '_p2flux_needs_attention' ) && $before + 1 === count( $signup->notes ) && false !== strpos( end( $signup->notes ), 'kept for a week' ) );
 P2Flux_WC_Lifecycle::cancel_unpaid( true, $signup );
 P2Flux_WC_Jobs::flag_tron_signup( $signup );
 check( 'said once', $before + 1 === count( $signup->notes ) );
 check( '"Check again" with nothing reported says so', false !== strpos( P2Flux_WC_Jobs::check_tron_signup( $signup ), 'still not reported' ) );
+
+// A charged event before subscription.created: retried only while a setup of this subscription could still match.
+$unknown = array( 'network' => 'tron', 'subscription_id' => '0x' . str_repeat( 'de', 32 ), 'period_index' => 0, 'tx_id' => tx( 8600 ) );
+check( 'period 0 of an unknown subscription, setup expired under a day ago: 503, P2Flux sends it again', 503 === P2Flux_WC_Webhook::tron_charged( $sub2, $unknown ) );
+check( 'a later period of an unknown subscription can never match: 200 (ignored, logged)', 200 === P2Flux_WC_Webhook::tron_charged( $sub2, array( 'period_index' => 3 ) + $unknown ) );
+$kept = P2Flux_WC_Auth_History::pending( $sub2, true );
+P2Flux_WC_Auth_History::set_pending( $sub2, array( 'expires' => time() - DAY_IN_SECONDS - 60 ) + $kept );
+check( 'a setup expired over a day ago: 200, no endless retries', 200 === P2Flux_WC_Webhook::tron_charged( $sub2, $unknown ) );
+P2Flux_WC_Auth_History::set_pending( $sub2, $kept );
 
 // The webhook arrives a day late, with the setup expired and the clock three 60-second periods on.
 p2flux_test_respond( '/tron/v1/subscriptions/status', array( 'network' => 'tron', 'subscription_id' => $AUTH2, 'payer' => 'TPayer', 'recipient' => TRON_WALLET, 'amount' => '12.99', 'period' => 60, 'revoked' => false, 'ended' => false, 'current_period' => 3, 'last_charged_period' => 0 ) );
@@ -731,6 +842,76 @@ p2flux_test_respond( '/tron/v1/subscriptions/status', array( 'network' => 'tron'
 p2flux_test_reset_calls();
 $said = P2Flux_WC_Jobs::check_tron_signup( $signup3 );
 check( '"Check again" settles period 0 from the chain (six periods late), with no charge', $signup3->is_paid() && 0 === count( p2flux_test_calls( '/tron/v1/charges' ) ) && false !== strpos( $said, 'order is paid' ) );
+
+// =================================================================================================
+echo "\nabandoned Tron signups\n";
+
+/** The sweep's order query, as far as it uses it: status, payment method, one meta EXISTS/NOT EXISTS, a limit, oldest first. */
+function wc_get_orders( $args ) {
+	$out = array();
+	foreach ( $GLOBALS['p2flux_test_orders'] as $order ) {
+		$clause = $args['meta_query'][0] ?? null;
+		$has    = $clause ? '' !== (string) $order->get_meta( $clause['key'] ) : true;
+		if ( in_array( $order->get_status(), (array) $args['status'], true ) && 'p2flux' === $order->get_payment_method()
+			&& ( ! $clause || ( 'EXISTS' === $clause['compare'] ? $has : ! $has ) ) ) {
+			$out[] = $order->get_id();
+		}
+	}
+	sort( $out );
+	if ( 'ASC' !== ( $args['order'] ?? '' ) ) {
+		$out = array_reverse( $out ); // newest first, as WooCommerce answers by default
+	}
+
+	return array_slice( $out, 0, $args['limit'] );
+}
+// Orders from earlier sections stay out of the sweep below.
+foreach ( $GLOBALS['p2flux_test_orders'] as $order ) {
+	if ( in_array( $order->get_status(), array( 'pending', 'on-hold', 'failed' ), true ) ) {
+		$order->set_status( 'completed' );
+	}
+}
+
+/** A Tron signup P2Flux never reported, its setup expired $ago seconds ago. */
+function lost_signup( $id, $ago ) {
+	$sub = p2flux_test_register_subscription( new P2Flux_Test_Subscription( $id - 1000, 'pending' ) );
+	$o   = p2flux_test_register_order( new P2Flux_Suite_Order( $id, 'pending' ) );
+	$sub->related = array( $id );
+	P2Flux_WC_Auth_History::set_pending( $sub, array( 'purpose' => 'initial', 'setup_token' => 'p2tsetup1.z', 'salt' => '0x' . str_repeat( '5a', 32 ), 'expires' => time() - $ago, 'reuse_until' => time() - $ago, 'units' => 12990000, 'period' => 86400, 'recipient' => TRON_WALLET, 'environment' => 'test', 'order_id' => $id, 'network' => 'tron', 'max_fee_units' => 5000000 ) );
+	$o->update_meta_data( P2Flux_WC_Networks::PAID_META, 'tron' );
+	$o->update_meta_data( '_p2flux_env', 'test' );
+	$o->update_meta_data( '_p2flux_expires_at', time() - $ago );
+	return $o;
+}
+$week = lost_signup( 1950, 6 * DAY_IN_SECONDS );
+check( 'six days after expiry: flagged, not cancelled', false === P2Flux_WC_Lifecycle::cancel_unpaid( true, $week ) && $week->get_meta( '_p2flux_setup_unconfirmed' ) && ! $week->get_meta( '_p2flux_auto_cancelled' ) );
+$week->update_meta_data( '_p2flux_expires_at', time() - P2Flux_WC_Jobs::ABANDON_AFTER - 60 );
+$notes = count( $week->notes );
+check( 'a week after expiry WooCommerce may cancel it, marked as ours, with a note why', true === P2Flux_WC_Lifecycle::cancel_unpaid( true, $week ) && $week->get_meta( '_p2flux_auto_cancelled' ) && $notes + 1 === count( $week->notes ) && false !== strpos( end( $week->notes ), 'a week after it expired' ) );
+$paid = lost_signup( 1951, P2Flux_WC_Jobs::ABANDON_AFTER + 60 );
+$paid->update_meta_data( '_p2flux_orphan_setup', '0x' . str_repeat( '5b', 32 ) );
+check( 'never one where P2Flux reported money (an older window signed)', false === P2Flux_WC_Lifecycle::cancel_unpaid( true, $paid ) && ! $paid->get_meta( '_p2flux_auto_cancelled' ) );
+$paid->set_status( 'completed' );
+$week->set_status( 'completed' );
+
+// The hourly sweep: 60 unreported signups never starve an order that can still be recovered.
+$GLOBALS['p2flux_test_scheduled'] = array();
+for ( $i = 0; $i < 60; $i++ ) {
+	lost_signup( 2000 + $i, DAY_IN_SECONDS )->update_meta_data( '_p2flux_setup_unconfirmed', time() - 3600 );
+}
+$old_one = lost_signup( 1999, P2Flux_WC_Jobs::ABANDON_AFTER + 60 );
+$old_one->update_meta_data( '_p2flux_setup_unconfirmed', time() - 6 * DAY_IN_SECONDS );
+$live = p2flux_test_register_order( new P2Flux_Suite_Order( 1990, 'pending' ) );
+$live->update_meta_data( '_p2flux_env', 'test' );
+P2Flux_WC_Intents::add( $live, array( 'intent' => 'p2t2.k1.tron-1990.mac', 'reference' => '0x' . str_repeat( '19', 32 ), 'expires' => time() + 600, 'network' => 'tron' ) );
+P2Flux_WC_Jobs::sweep();
+check( 'the recoverable order is looked at', 1 === count( scheduled( 1990, P2Flux_WC_Jobs::RECOVER ) ) );
+check( 'the oldest abandoned signup is cancelled by the sweep (where WooCommerce never cancels), with its note', 'cancelled' === $old_one->get_status() && $old_one->get_meta( '_p2flux_auto_cancelled' ) && false !== strpos( end( $old_one->notes ), 'a week after it expired' ) );
+check( 'the others, a day after expiry, are left for a person', 'pending' === wc_get_order( 2000 )->get_status() && 'pending' === wc_get_order( 2059 )->get_status() );
+foreach ( $GLOBALS['p2flux_test_orders'] as $order ) {
+	if ( 'pending' === $order->get_status() ) {
+		$order->set_status( 'completed' );
+	}
+}
 
 // =================================================================================================
 echo "\none-time USDT payments P2Flux will not count by itself\n";
@@ -756,6 +937,29 @@ check( 'a new state is said again', $notes + 2 === count( $late->notes ) && fals
 p2flux_test_respond( '/tron/v1/payments/verify', array( 'valid' => true, 'network' => 'tron', 'tx_id' => tx( 880 ), 'reference' => '0x' . str_repeat( '88', 32 ), 'amount' => '12.99', 'status' => 'paid' ) );
 P2Flux_WC_Jobs::recover_order( 880 );
 check( 'accepted by the merchant in P2Flux: it settles like any late payment', $late->is_paid() && tx( 880 ) === $late->get_meta( '_p2flux_tx_id' ) );
+// Part paid while the payment window is open: the buyer can still send the rest (review 2 M3).
+$short = new_order( 882 );
+$short->update_meta_data( '_p2flux_env', 'test' );
+p2flux_test_respond( '/tron/v1/payments', array( 'network' => 'tron', 'intent' => 'p2t2.k1.tron-882.mac', 'reference' => '0x' . str_repeat( '82', 32 ), 'expires_at' => time() + 1200 ) );
+P2Flux_WC_Payments::ensure_intent( $short, P2Flux_WC_Networks::one_time_context( $short, get_option( 'woocommerce_p2flux_settings' ), TRON_PRICE, '1', 'test' ) );
+p2flux_test_respond( '/tron/v1/payments/verify', array( 'valid' => false, 'code' => 'PAYMENT_NOT_FOUND', 'status' => 'underpaid', 'network' => 'tron' ) );
+p2flux_test_respond( '/tron/v1/payments/push/status', array( 'network' => 'tron', 'status' => 'underpaid', 'to' => TRON_WALLET, 'missing' => '2.99', 'missing_units' => '2990000' ) );
+$notes = count( $short->notes );
+P2Flux_WC_Jobs::recover_order( 882 );
+check( 'underpaid inside the window: no note, nobody flagged, not paid', $notes === count( $short->notes ) && ! $short->get_meta( '_p2flux_needs_attention' ) && ! $short->get_meta( '_p2flux_tron_unsettled' ) && ! $short->is_paid() );
+$GLOBALS['p2flux_test_transients'] = array();
+$page = ajax( 'check', array( 'order_id' => '882', 'order_key' => 'wc_order_key_882', 'nonce' => 'x' ) );
+check( 'the pay page is told to ask for the rest: the amount and the order\'s address, not "do not pay again"', true === $page['success'] && 'underpaid' === $page['data']['status'] && '2.99' === $page['data']['missing'] && TRON_WALLET === $page['data']['to'] );
+check( 'and still nobody flagged', ! $short->get_meta( '_p2flux_needs_attention' ) );
+$GLOBALS['p2flux_test_transients'] = array();
+p2flux_test_respond( '/tron/v1/payments/push/status', array( 'error' => 'INTERNAL' ), 500 );
+$page = ajax( 'check', array( 'order_id' => '882', 'order_key' => 'wc_order_key_882', 'nonce' => 'x' ) );
+check( 'without the status read it still asks for the rest, to the order\'s address', 'underpaid' === $page['data']['status'] && ! isset( $page['data']['missing'] ) && TRON_WALLET === $page['data']['to'] );
+$short->update_meta_data( '_p2flux_expires_at', time() - 60 );
+$GLOBALS['p2flux_test_transients'] = array();
+$page = ajax( 'check', array( 'order_id' => '882', 'order_key' => 'wc_order_key_882', 'nonce' => 'x' ) );
+check( 'after the window closes: flagged for a person with a note, and the page says a person decides', 'review' === $page['data']['status'] && 'underpaid' === $short->get_meta( '_p2flux_tron_unsettled' ) && $short->get_meta( '_p2flux_needs_attention' ) && $notes + 1 === count( $short->notes ) );
+
 $quiet = new_order( 881 );
 $quiet->update_meta_data( '_p2flux_expires_at', time() - 3600 );
 check( 'a Base-only order is cancelled exactly as before', true === P2Flux_WC_Lifecycle::cancel_unpaid( true, $quiet ) && $quiet->get_meta( '_p2flux_auto_cancelled' ) );

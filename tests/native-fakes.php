@@ -335,9 +335,13 @@ class WC_Order_Item_Product {
 function wc_get_orders( $args ) {
 	$out = array();
 	if ( isset( $args['meta_query'] ) ) {
+		$clause = $args['meta_query'][0];
+		$exists = $clause['compare'] ?? '';
 		foreach ( $GLOBALS['p2flux_test_orders'] as $order ) {
-			if ( (string) $order->get_meta( $args['meta_query'][0]['key'] ) === (string) $args['meta_query'][0]['value']
-				&& ( ! isset( $args['status'] ) || in_array( $order->get_status(), (array) $args['status'], true ) ) ) {
+			$value = (string) $order->get_meta( $clause['key'] );
+			$match = 'EXISTS' === $exists ? '' !== $value : ( 'NOT EXISTS' === $exists ? '' === $value : $value === (string) $clause['value'] );
+			if ( $match && ( ! isset( $args['status'] ) || in_array( $order->get_status(), (array) $args['status'], true ) )
+				&& ( '' === $exists || 'p2flux' === $order->get_payment_method() ) ) {
 				$out[] = $order->get_id();
 			}
 		}
