@@ -13,6 +13,9 @@
  * salt must be those of the setup THIS order created), under the same lock, so the two paths cannot
  * both activate and the first charge is collected once.
  *
+ * A dual one-time order (Base, also taking USDT) that opted in hears here of a second payment
+ * (`payment.duplicate`): recorded for a refund, never applied (route(), payment_event()).
+ *
  * @package P2Flux_For_WooCommerce
  */
 
@@ -177,11 +180,13 @@ class P2Flux_WC_Webhook {
 
 		// The signup's parent order, or the renewal order a re-authorization at new terms was started for.
 		$subscription = P2Flux_WC_Subscriptions::for_order( $order );
-		if ( ! $subscription ) {
+		// Or a dual one-time order that asked to hear of a second payment (notify_duplicates). Any other order: nothing.
+		$payments = ! $subscription && self::watched( $order );
+		if ( ! $subscription && ! $payments ) {
 			self::answer( 200 );
 		}
 
-		$environment = (string) $subscription->get_meta( '_p2flux_env' );
+		$environment = (string) ( $subscription ? $subscription : $order )->get_meta( '_p2flux_env' );
 		$environment = '' !== $environment ? $environment : P2Flux_WC_Client::current_environment();
 		$client      = P2Flux_WC_Client::for_environment( $environment );
 
@@ -196,17 +201,118 @@ class P2Flux_WC_Webhook {
 			self::answer( 503 );
 		}
 
-		$data = is_array( $event ) && isset( $event['data'] ) && is_array( $event['data'] ) ? $event['data'] : array();
-		// Tron also tells the store about each charge; its first one is the period the buyer paid when signing.
-		if ( is_array( $event ) && 'subscription.charged' === ( $event['type'] ?? '' ) && 'tron' === ( $data['network'] ?? '' ) ) {
-			self::answer( self::tron_charged( $subscription, $data ) );
+		self::answer( is_array( $event ) ? self::route( $subscription, $order, $event, $client ) : 200 );
+	}
+
+	/**
+	 * What a verified event does, and the HTTP status to answer it with.
+	 *
+	 * @param object|null                           $subscription The order's subscription; null for a dual one-time order.
+	 * @param WC_Order                              $order        The order the webhook address names.
+	 * @param array                                 $event        The verified event.
+	 * @param \P2FluxWC\Vendor\P2Flux\P2FluxClient $client       Client for the order's environment.
+	 * @return int
+	 */
+	public static function route( $subscription, $order, array $event, $client ) {
+		if ( ! $subscription ) {
+			return self::watched( $order ) ? self::payment_event( $order, $event, $client ) : 200;
 		}
-		if ( ! is_array( $event ) || 'subscription.created' !== ( $event['type'] ?? '' ) || ! is_string( $data['subscription'] ?? null ) ) {
-			self::answer( 200 );
+		$data = isset( $event['data'] ) && is_array( $event['data'] ) ? $event['data'] : array();
+		/* A second subscription of this order's Tron setup (H, `duplicate_of` - P2Flux's signed word): never stored,
+		 * never charged; recorded on the order as a refund due, with its transaction once the charge event names it. */
+		if ( in_array( $event['type'] ?? '', array( 'subscription.created', 'subscription.charged' ), true ) && is_string( $data['duplicate_of'] ?? null ) ) {
+			return self::duplicate_subscription( $subscription, $order, $data );
+		}
+		// Tron also tells the store about each charge; its first one is the period the buyer paid when signing.
+		if ( 'subscription.charged' === ( $event['type'] ?? '' ) && 'tron' === ( $data['network'] ?? '' ) ) {
+			return self::tron_charged( $subscription, $data );
+		}
+		if ( 'subscription.created' !== ( $event['type'] ?? '' ) || ! is_string( $data['subscription'] ?? null ) ) {
+			return 200;
 		}
 
-		$status = self::apply( $subscription, $order, $data['subscription'], is_string( $data['salt'] ?? null ) ? $data['salt'] : null );
-		self::answer( $status );
+		return self::apply( $subscription, $order, $data['subscription'], is_string( $data['salt'] ?? null ) ? $data['salt'] : null );
+	}
+
+	/**
+	 * Did this order ask P2Flux for payment events (a dual order's `notify_duplicates`)?
+	 *
+	 * @param WC_Order $order Order.
+	 * @return bool
+	 */
+	private static function watched( $order ) {
+		foreach ( P2Flux_WC_Intents::all( $order ) as $item ) {
+			if ( ! empty( $item['notify_duplicates'] ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * A signed payment event for a dual order. `payment.duplicate` is asked again (the SDK's handleNotification:
+	 * the order's recover must list that same transaction) and recorded as a refund due - never applied, never a
+	 * sale. `payment.paid` only wakes the order's recovery, which verifies it. The HTTP status to answer.
+	 *
+	 * @param WC_Order                              $order  Order.
+	 * @param array                                 $event  The verified event.
+	 * @param \P2FluxWC\Vendor\P2Flux\P2FluxClient $client Client.
+	 * @return int
+	 */
+	public static function payment_event( $order, array $event, $client ) {
+		$data   = is_array( $event['data'] ?? null ) ? $event['data'] : array();
+		$intent = P2Flux_WC_Intents::find( $order, (string) ( $data['intent'] ?? '' ) );
+		if ( ! $intent || empty( $intent['notify_duplicates'] ) || '' === (string) ( $intent['reference'] ?? '' ) ) {
+			return 200;
+		}
+		if ( 'payment.duplicate' === ( $event['type'] ?? '' ) ) {
+			try {
+				$heard = $client->handleNotification( $event, array( 'reference' => (string) $intent['reference'] ) );
+			} catch ( \P2FluxWC\Vendor\P2Flux\P2FluxException $e ) {
+				return 503; // Not final, or the other network could not be read: P2Flux sends it again.
+			} catch ( \Exception $e ) {
+				return 200;
+			}
+			if ( 'DUPLICATE_PAYMENT' === ( $heard['reason'] ?? '' ) && is_array( $heard['duplicate'] ?? null )
+				&& ! P2Flux_WC_Duplicates::add( $order, (string) $intent['intent'], $heard['duplicate'] ) ) {
+				return 503;
+			}
+		} elseif ( 'payment.paid' !== ( $event['type'] ?? '' ) ) {
+			return 200;
+		}
+		if ( ! $order->is_paid() ) {
+			P2Flux_WC_Jobs::schedule( 'recover', $order->get_id(), 0 );
+		}
+
+		return 200;
+	}
+
+	/**
+	 * Record a duplicate subscription of this order's setup. The HTTP status to answer.
+	 *
+	 * @param object   $subscription The subscription the order belongs to.
+	 * @param WC_Order $order        The signup order.
+	 * @param array    $data         The event's data.
+	 * @return int
+	 */
+	public static function duplicate_subscription( $subscription, $order, array $data ) {
+		$original = strtolower( (string) $data['duplicate_of'] );
+		$record   = P2Flux_WC_Auth_History::get( $subscription, $original );
+		P2Flux_WC_Logger::error( 'a second subscription of one Tron setup was paid', array( 'order' => $order->get_id() ) );
+
+		return P2Flux_WC_Duplicates::subscription(
+			$order,
+			array(
+				'subscription_id' => $data['subscription_id'] ?? '',
+				'duplicate_of'    => $original,
+				'payer'           => $data['payer'] ?? null,
+				'tx'              => $data['tx_id'] ?? '',
+				'net'             => $data['net'] ?? null,
+				'amount'          => $data['amount'] ?? null,
+				'original_tx'     => is_array( $record ) ? (string) ( $record['first_tx'] ?? '' ) : '',
+			)
+		) ? 200 : 503;
 	}
 
 	/**

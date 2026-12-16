@@ -68,6 +68,7 @@ function p2flux_wc_load() {
 			'activation',
 			'webhook',
 			'refunds',
+			'duplicates',
 			'jobs',
 			'ajax',
 			'checkout-page',

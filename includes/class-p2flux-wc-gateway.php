@@ -555,6 +555,10 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 				'period'    => $period,
 			);
 		} else {
+			/* TODO(Base item H, P2F-TRON-COMPLETE-001 round 2): core is adding single-use protection to Base setups
+			 * (one setup = one subscription, idempotent per wallet). Its API is not final: nothing is wired here and no
+			 * Base request changes. When it lands, mirror the Tron handling (setup_outcome(), `duplicate_of`,
+			 * SETUP_ALREADY_USED as "already subscribed") from the API that ships - do not guess it. */
 			$terms = array(
 				'recipient' => $recipient,
 				'amount'    => P2Flux_WC_Money::format( $units ),
@@ -566,6 +570,12 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		$merchant_ref = P2Flux_WC_Client::merchant_ref( $order );
 		if ( null !== $merchant_ref ) {
 			$terms['merchant_ref'] = $merchant_ref;
+		}
+
+		// Never a new Tron setup while the earlier one of this order is already paid (it would charge twice).
+		$may = $tron ? P2Flux_WC_Jobs::may_replace_tron_setup( $order, $subscription ) : true;
+		if ( is_wp_error( $may ) ) {
+			return $may;
 		}
 
 		try {

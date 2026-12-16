@@ -131,6 +131,14 @@ class P2Flux_WC_Admin {
 				(int) $order->get_id(),
 				esc_html__( 'Check again', 'p2flux-for-woocommerce' )
 			);
+			if ( $order->get_meta( '_p2flux_setup_paid' ) ) {
+				// P2Flux reports it paid; its capability comes only with the event, sent again on the merchant's word.
+				printf(
+					'<p class="p2flux-box__actions"><button type="button" class="button button-primary" id="p2flux-setup-redeliver" data-order="%d">%s</button></p>',
+					(int) $order->get_id(),
+					esc_html__( 'Request the details again', 'p2flux-for-woocommerce' )
+				);
+			}
 			echo '<p class="p2flux-box__status" id="p2flux-setup-status" role="status" aria-live="polite"></p>';
 			echo '</div>';
 		}
@@ -152,6 +160,7 @@ class P2Flux_WC_Admin {
 		if ( $order->get_meta( '_p2flux_period_conflict' ) ) {
 			echo '<p class="p2flux-box__warning">' . esc_html__( 'P2Flux answered about a billing period that belongs to another order. Review both orders before fulfilling.', 'p2flux-for-woocommerce' ) . '</p>';
 		}
+		self::render_duplicates( $order );
 
 		$tron_refund = P2Flux_WC_Refunds::tron_unsupported( $order );
 		if ( null !== $tron_refund && P2Flux_WC_Refunds::REFUNDED !== $refund['status'] ) {
@@ -162,6 +171,91 @@ class P2Flux_WC_Admin {
 			self::render_refund( $order, $refund, $hash );
 		}
 		echo '</div>';
+	}
+
+	/**
+	 * Duplicate payments of this order: each with its network, transaction, amount and refund reference, and its own
+	 * refund - apart from the order's payment and its WooCommerce refunds. Nothing for an order without any.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return void
+	 */
+	private static function render_duplicates( $order ) {
+		$all = P2Flux_WC_Duplicates::all( $order );
+		if ( ! $all ) {
+			return;
+		}
+		$environment = (string) $order->get_meta( '_p2flux_env' );
+		echo '<div class="p2flux-box__section p2flux-box__duplicates">';
+		echo P2Flux_WC_Duplicates::due( $order )
+			? '<p class="p2flux-box__warning"><strong>' . esc_html__( 'Duplicate payment received - refund due', 'p2flux-for-woocommerce' ) . '</strong></p>'
+			: '<p class="p2flux-box__note">' . esc_html__( 'Duplicate payments of this order - all refunded.', 'p2flux-for-woocommerce' ) . '</p>';
+		echo '<p class="p2flux-box__note">' . esc_html__( 'Not part of the order: not in its total, not counted as a sale.', 'p2flux-for-woocommerce' ) . '</p><ul>';
+		foreach ( $all as $key => $entry ) {
+			$network = (string) ( $entry['network'] ?? '' );
+			$coin    = P2Flux_WC_Networks::coin( $network );
+			$status  = (string) ( $entry['status'] ?? '' );
+			$tx      = (string) ( $entry['tx'] ?? '' );
+			echo '<li>';
+			if ( 'subscription' === ( $entry['kind'] ?? '' ) ) {
+				printf(
+					/* translators: 1: duplicate subscription id, 2: original subscription id. */
+					esc_html__( 'Second subscription %1$s of this signup (the original is %2$s).', 'p2flux-for-woocommerce' ),
+					esc_html( (string) $entry['subscription_id'] ),
+					esc_html( (string) ( $entry['duplicate_of'] ?? '?' ) )
+				);
+			} else {
+				echo esc_html( P2Flux_WC_Networks::label( $network, $environment ) );
+			}
+			if ( ! empty( $entry['units'] ) ) {
+				echo ' ' . esc_html(
+					sprintf(
+						/* translators: 1: amount, 2: USDC or USDT. */
+						'subscription' === ( $entry['kind'] ?? '' ) ? __( 'You received %1$s %2$s.', 'p2flux-for-woocommerce' ) : __( 'Received: %1$s %2$s.', 'p2flux-for-woocommerce' ),
+						P2Flux_WC_Money::display( (int) $entry['units'] ),
+						$coin
+					)
+				);
+			}
+			foreach ( array( 'tx' => __( 'Its transaction', 'p2flux-for-woocommerce' ), 'original_tx' => __( 'The original’s', 'p2flux-for-woocommerce' ), 'refund_tx' => __( 'Refund', 'p2flux-for-woocommerce' ) ) as $field => $label ) {
+				if ( ! empty( $entry[ $field ] ) ) {
+					printf( ' <a href="%s" target="_blank" rel="noopener noreferrer">%s ↗</a>', esc_url( P2Flux_WC_Networks::tx_url( $network, $environment, (string) $entry[ $field ] ) ), esc_html( $label ) );
+				}
+			}
+			if ( ! empty( $entry['payer'] ) ) {
+				echo ' ' . esc_html__( 'Payer:', 'p2flux-for-woocommerce' ) . ' <code>' . esc_html( (string) $entry['payer'] ) . '</code>';
+			}
+			if ( ! empty( $entry['refund_reference'] ) ) {
+				echo '<br>' . esc_html__( 'Refund reference:', 'p2flux-for-woocommerce' ) . ' <code>' . esc_html( (string) $entry['refund_reference'] ) . '</code>';
+			}
+			if ( P2Flux_WC_Duplicates::REFUNDED === $status ) {
+				echo ' <span class="p2flux-box__pill p2flux-box__pill--refunded">' . esc_html__( 'Refunded', 'p2flux-for-woocommerce' ) . '</span>';
+			} elseif ( ! empty( $entry['refund_reference'] ) && in_array( $status, array( P2Flux_WC_Duplicates::SENT, P2Flux_WC_Duplicates::MISMATCH ), true ) ) {
+				// A transfer exists: only asking about it again, never a second one.
+				printf( '<br><button type="button" class="button p2flux-dup-recheck" data-order="%d" data-ref="%s">%s</button>', (int) $order->get_id(), esc_attr( (string) $key ), esc_html__( 'Re-check refund', 'p2flux-for-woocommerce' ) );
+			} elseif ( ! empty( $entry['refund_reference'] ) ) {
+				printf(
+					'<br><button type="button" class="button p2flux-dup-refund" data-order="%d" data-ref="%s" data-network="%s">%s</button>',
+					(int) $order->get_id(),
+					esc_attr( (string) $key ),
+					esc_attr( 0 === strpos( (string) $entry['refund_reference'], 'tron:' ) ? 'tron' : 'base' ),
+					esc_html__( 'Refund duplicate', 'p2flux-for-woocommerce' )
+				);
+			} else {
+				// P2Flux cannot refund it (a Tron subscription payment - a parity gap with Base - or a coin change).
+				printf(
+					'<br>%s <input type="text" class="p2flux-dup-tx" autocomplete="off" spellcheck="false" aria-label="%s" placeholder="%s" /> <button type="button" class="button p2flux-dup-record" data-order="%d" data-ref="%s">%s</button>',
+					esc_html__( 'Send it back from your wallet, then record the refund:', 'p2flux-for-woocommerce' ),
+					esc_attr__( 'Refund transaction id', 'p2flux-for-woocommerce' ),
+					esc_attr__( 'Refund transaction id', 'p2flux-for-woocommerce' ),
+					(int) $order->get_id(),
+					esc_attr( (string) $key ),
+					esc_html__( 'Record refund', 'p2flux-for-woocommerce' )
+				);
+			}
+			echo '</li>';
+		}
+		echo '</ul><p class="p2flux-box__status" id="p2flux-dup-status" role="status" aria-live="polite"></p></div>';
 	}
 
 	/**
@@ -279,6 +373,7 @@ class P2Flux_WC_Admin {
 						'notSigned'  => __( 'The signature was not given. Nothing was sent.', 'p2flux-for-woocommerce' ),
 						'checking'   => __( 'Checking…', 'p2flux-for-woocommerce' ),
 						'notSeen'    => __( 'P2Flux has not seen that refund on chain yet. Nothing was recorded. Check the transaction id, then try again in a few minutes.', 'p2flux-for-woocommerce' ),
+						'recorded'   => __( 'Recorded.', 'p2flux-for-woocommerce' ),
 					),
 				)
 			) . ';',
@@ -356,6 +451,27 @@ class P2Flux_WC_Admin {
 			printf(
 				'<div class="notice notice-warning"><p>%s %s</p></div>',
 				esc_html__( 'P2Flux could not settle these orders automatically and needs you to review them (see each order’s notes):', 'p2flux-for-woocommerce' ),
+				implode( ', ', $links ) // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
+			);
+		}
+
+		// Paid orders with a duplicate still to refund. Only a store that takes USDT can have one: a Base-only store
+		// runs no extra query.
+		$due = self::store_screen() && in_array( P2Flux_WC_Networks::TRON, $enabled, true ) ? wc_get_orders(
+			array(
+				'payment_method' => 'p2flux',
+				'limit'          => 10,
+				'meta_query'     => array( array( 'key' => P2Flux_WC_Duplicates::FLAG, 'value' => '1' ) ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- store screens only, at most 10 rows.
+			)
+		) : array();
+		if ( $due ) {
+			$links = array();
+			foreach ( $due as $order ) {
+				$links[] = sprintf( '<a href="%s">#%s</a>', esc_url( $order->get_edit_order_url() ), esc_html( $order->get_order_number() ) );
+			}
+			printf(
+				'<div class="notice notice-warning"><p>%s %s</p></div>',
+				esc_html__( 'P2Flux: duplicate payment received - refund due on these orders (see the P2Flux box on each):', 'p2flux-for-woocommerce' ),
 				implode( ', ', $links ) // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
 			);
 		}

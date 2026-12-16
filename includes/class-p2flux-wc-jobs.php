@@ -436,13 +436,168 @@ class P2Flux_WC_Jobs {
 		if ( ! self::flag_tron_signup( $order ) || time() < (int) $order->get_meta( '_p2flux_expires_at' ) + self::ABANDON_AFTER ) {
 			return false;
 		}
-		foreach ( array( '_p2flux_orphan_setup', '_p2flux_tron_unsettled', '_p2flux_other_network_unseen', '_p2flux_period_passed' ) as $other ) {
+		foreach ( array( '_p2flux_orphan_setup', '_p2flux_tron_unsettled', '_p2flux_other_network_unseen', '_p2flux_period_passed', '_p2flux_setup_paid' ) as $other ) {
 			if ( $order->get_meta( $other ) ) {
 				return false;
 			}
 		}
+		// Last, so it is asked once per order about to be cancelled: did P2Flux see this signup paid (backend D)?
+		$outcome = self::setup_outcome( $order );
+		if ( null === $outcome ) {
+			return false; // Not knowing is not "not paid": asked again at the next look.
+		}
+		if ( ! empty( $outcome['subscribed'] ) ) {
+			self::paid_unreported( $order, $outcome );
+			return false;
+		}
 
 		return true;
+	}
+
+	/**
+	 * What P2Flux says became of this order's Tron setup, by its setup token (backend D, read only, no merchant
+	 * token). Duplicate subscriptions it lists are recorded for a refund on the way. It never returns the
+	 * subscription's capability: that comes only with `subscription.created` (redeliver_tron_signup()).
+	 *
+	 * @param WC_Order    $order        The signup order.
+	 * @param object|null $subscription Its subscription, when the caller has it.
+	 * @return array<string,mixed>|null The answer; array() when there is nothing to ask or the API cannot say (no Tron
+	 *                                  setup, an API without the read, a setup it refuses); null when it could not
+	 *                                  be asked just now.
+	 */
+	public static function setup_outcome( $order, $subscription = null ) {
+		$subscription = $subscription ? $subscription : P2Flux_WC_Subscriptions::for_order( $order );
+		$pending      = $subscription ? P2Flux_WC_Auth_History::pending( $subscription, true ) : null;
+		if ( ! $pending || P2Flux_WC_Networks::TRON !== P2Flux_WC_Networks::of_record( $pending ) || 0 !== strpos( (string) $pending['setup_token'], 'p2tsetup' ) ) {
+			return array();
+		}
+		try {
+			$outcome = P2Flux_WC_Client::for_environment( (string) $pending['environment'] )->subscriptionBySetup( (string) $pending['setup_token'] );
+		} catch ( \P2FluxWC\Vendor\P2Flux\P2FluxException $e ) {
+			P2Flux_WC_Logger::log( 'tron setup outcome unavailable', array( 'order' => $order->get_id(), 'error' => $e->status ) );
+
+			return in_array( $e->status, array( 'NETWORK_ERROR', 'RPC_ERROR', 'RATE_LIMITED', 'INTERNAL_ERROR' ), true ) ? null : array();
+		} catch ( \Exception $e ) {
+			return array();
+		}
+		$original = is_array( $outcome['first_charge'] ?? null ) ? $outcome['first_charge'] : array();
+		foreach ( is_array( $outcome['duplicates'] ?? null ) ? $outcome['duplicates'] : array() as $duplicate ) {
+			$first = is_array( $duplicate['first_charge'] ?? null ) ? $duplicate['first_charge'] : array();
+			if ( is_array( $duplicate ) && 'pending' !== ( $duplicate['state'] ?? '' ) ) {
+				P2Flux_WC_Duplicates::subscription(
+					$order,
+					array(
+						'subscription_id' => $duplicate['subscription_id'] ?? '',
+						'duplicate_of'    => $duplicate['duplicate_of'] ?? ( $outcome['subscription_id'] ?? '' ),
+						'payer'           => $duplicate['payer'] ?? null,
+						'tx'              => $first['tx_id'] ?? '',
+						'net'             => $first['net'] ?? null,
+						'amount'          => $first['amount'] ?? null,
+						'original_tx'     => $original['tx_id'] ?? '',
+					)
+				);
+			}
+		}
+
+		return $outcome;
+	}
+
+	/**
+	 * May this order get a NEW Tron setup in place of its earlier one? Never while the earlier one is already PAID
+	 * (its details lost on the way): a replacement would charge the customer twice (senior round 2, item 2). A
+	 * customer who switched wallets before paying gets the new setup. Not knowing is not "unpaid": try later.
+	 *
+	 * @param WC_Order $order        The signup order.
+	 * @param object   $subscription Its subscription.
+	 * @return true|WP_Error
+	 */
+	public static function may_replace_tron_setup( $order, $subscription ) {
+		$earlier = P2Flux_WC_Auth_History::pending( $subscription, true );
+		if ( ! $earlier || P2Flux_WC_Networks::TRON !== P2Flux_WC_Networks::of_record( $earlier ) ) {
+			return true;
+		}
+		$outcome = self::setup_outcome( $order, $subscription );
+		if ( null === $outcome ) {
+			return new WP_Error( 'p2flux_unavailable', __( 'P2Flux could not be reached. Please try again in a moment.', 'p2flux-for-woocommerce' ) );
+		}
+		if ( ! empty( $outcome['subscribed'] ) ) {
+			self::paid_unreported( $order, $outcome );
+
+			return new WP_Error( 'p2flux_already_subscribed', __( 'Your subscription for this order is already paid. The store is activating it - do not pay again.', 'p2flux-for-woocommerce' ) );
+		}
+
+		return true;
+	}
+
+	/**
+	 * P2Flux reports a Tron signup paid whose `subscription.created` never reached the store: said once on the
+	 * order, kept from cancellation, handed to a person. The store cannot renew it until the event arrives
+	 * ("Request the details again" in the P2Flux box: redeliver_tron_signup()).
+	 *
+	 * @param WC_Order $order   The signup order.
+	 * @param array    $outcome setup_outcome()'s answer.
+	 * @return void
+	 */
+	public static function paid_unreported( $order, array $outcome ) {
+		if ( $order->get_meta( '_p2flux_setup_paid' ) ) {
+			return;
+		}
+		$first = is_array( $outcome['first_charge'] ?? null ) ? $outcome['first_charge'] : array();
+		$tx    = P2Flux_WC_Networks::tx_id( P2Flux_WC_Networks::TRON, (string) ( $first['tx_id'] ?? '' ) );
+		$order->update_meta_data( '_p2flux_setup_paid', (string) ( $outcome['subscription_id'] ?? '1' ) );
+		$order->delete_meta_data( '_p2flux_needs_attention' ); // A new fact is said again.
+		self::needs_attention(
+			$order,
+			sprintf(
+				/* translators: 1: subscription id, 2: explorer URL of the first payment or "?". */
+				__( 'P2Flux: this USDT subscription signup is PAID (subscription %1$s, first payment %2$s), but its details never reached the store, so it cannot renew it yet. Use “Request the details again” in the P2Flux box (TronLink signs with the store’s Tron wallet; it moves nothing): the order is completed when they arrive. Never ask the customer to pay again. The order is not cancelled.', 'p2flux-for-woocommerce' ),
+				(string) ( $outcome['subscription_id'] ?? '?' ),
+				'' !== $tx ? P2Flux_WC_Networks::tx_url( P2Flux_WC_Networks::TRON, (string) $order->get_meta( '_p2flux_env' ), $tx ) : '?'
+			)
+		);
+	}
+
+	/**
+	 * Ask P2Flux to send this signup's `subscription.created` again (backend D) - the same event, also after its
+	 * retries ran out; never a new subscription. Needs the store's Tron wallet to sign (merchant token, one request).
+	 * The answer, for the admin.
+	 *
+	 * @param WC_Order $order The signup order.
+	 * @param array    $proof wallet, signature, issued_at (TronLink signMessageV2).
+	 * @return string|WP_Error
+	 */
+	public static function redeliver_tron_signup( $order, array $proof ) {
+		$subscription = P2Flux_WC_Subscriptions::for_order( $order );
+		$pending      = $subscription ? P2Flux_WC_Auth_History::pending( $subscription, true ) : null;
+		if ( ! $pending || P2Flux_WC_Networks::TRON !== P2Flux_WC_Networks::of_record( $pending ) ) {
+			return new WP_Error( 'p2flux_no_setup', __( 'This order has no USDT subscription signup to ask about.', 'p2flux-for-woocommerce' ) );
+		}
+		$problem = P2Flux_WC_Refunds::proof_problem( $order, $proof, P2Flux_WC_Refunds::tron_wallet( $order ) );
+		if ( null !== $problem ) {
+			return $problem;
+		}
+		$token = P2Flux_WC_Refunds::merchant_token( $order, $proof );
+		if ( is_wp_error( $token ) ) {
+			return $token;
+		}
+		$client = P2Flux_WC_Client::for_environment( (string) $pending['environment'], P2Flux_WC_Client::TIMEOUT, array( 'merchantToken' => $token ) );
+		unset( $token );
+		try {
+			$client->redeliverSubscriptionCreated( (string) $pending['setup_token'] );
+		} catch ( \Exception $e ) {
+			$reason = $e instanceof \P2FluxWC\Vendor\P2Flux\P2FluxException ? (string) ( $e->raw['reason'] ?? $e->status ) : '';
+			P2Flux_WC_Logger::log( 'tron signup redelivery refused', array( 'order' => $order->get_id(), 'reason' => $reason ) );
+			$why = array(
+				'NOT_SUBSCRIBED'          => __( 'P2Flux has no paid and confirmed subscription for this signup (yet). Nothing to send.', 'p2flux-for-woocommerce' ),
+				'MERCHANT_TOKEN_REQUIRED' => __( 'P2Flux did not accept the wallet signature. Sign again with the Tron wallet this order was paid to.', 'p2flux-for-woocommerce' ),
+				'NO_NOTIFY_URL'           => __( 'This signup was made without the store’s webhook address, so P2Flux has nowhere to send it.', 'p2flux-for-woocommerce' ),
+				'RATE_LIMITED'            => __( 'P2Flux sent it several times this hour already. Try again later.', 'p2flux-for-woocommerce' ),
+			);
+
+			return new WP_Error( 'p2flux_redeliver', $why[ $reason ] ?? __( 'P2Flux could not be asked just now. Try again in a minute.', 'p2flux-for-woocommerce' ) );
+		}
+
+		return __( 'P2Flux is sending the subscription details again. The order is completed when they arrive (usually within a minute): reload this page.', 'p2flux-for-woocommerce' );
 	}
 
 	/**
@@ -490,6 +645,22 @@ class P2Flux_WC_Jobs {
 			);
 		}
 
+		$outcome = self::setup_outcome( $order, $subscription );
+		if ( null === $outcome ) {
+			return __( 'P2Flux could not be asked just now. Try again in a minute.', 'p2flux-for-woocommerce' );
+		}
+		if ( ! empty( $outcome['subscribed'] ) ) {
+			self::paid_unreported( $order, $outcome );
+
+			return __( 'P2Flux reports this signup PAID, but its details never reached the store. Use “Request the details again” below; never ask the customer to pay again.', 'p2flux-for-woocommerce' );
+		}
+		if ( 'none' === ( $outcome['state'] ?? '' ) ) {
+			return __( 'P2Flux reports that this signup was not signed (yet). Nothing was paid.', 'p2flux-for-woocommerce' );
+		}
+		if ( 'pending' === ( $outcome['state'] ?? '' ) ) {
+			return __( 'P2Flux reports this signup signed, but its first payment is not seen (or not confirmed) yet. Check again later; nothing to do now.', 'p2flux-for-woocommerce' );
+		}
+
 		return __( 'P2Flux has still not reported this signup. If the customer says they paid, ask for the transaction and look it up on tronscan.org; refund it from your Tron wallet or set the order up by hand. Otherwise cancel the order.', 'p2flux-for-woocommerce' );
 	}
 
@@ -527,6 +698,7 @@ class P2Flux_WC_Jobs {
 				P2Flux_WC_Logger::log( 'payment recovery unavailable', array( 'order' => $order_id, 'error' => $e->getMessage() ) );
 				continue;
 			}
+			P2Flux_WC_Payments::observe( $order, $intent['intent'], $found );
 
 			if ( ! empty( $found['found'] ) && empty( $found['valid'] ) ) {
 				P2Flux_WC_Payments::other_network( $order, $intent['intent'], $found );

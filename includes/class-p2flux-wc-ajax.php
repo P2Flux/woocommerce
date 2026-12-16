@@ -40,6 +40,11 @@ class P2Flux_WC_Ajax {
 		add_action( 'wp_ajax_p2flux_setup_check', array( __CLASS__, 'setup_check' ) );
 		add_action( 'wp_ajax_p2flux_refund_verify', array( __CLASS__, 'refund_verify' ) );
 		add_action( 'wp_ajax_p2flux_recover_charge', array( __CLASS__, 'recover_charge' ) );
+		add_action( 'wp_ajax_p2flux_duplicate_wallet', array( __CLASS__, 'duplicate_wallet' ) );
+		add_action( 'wp_ajax_p2flux_duplicate_prepare', array( __CLASS__, 'duplicate_prepare' ) );
+		add_action( 'wp_ajax_p2flux_duplicate_verify', array( __CLASS__, 'duplicate_verify' ) );
+		add_action( 'wp_ajax_p2flux_duplicate_record', array( __CLASS__, 'duplicate_record' ) );
+		add_action( 'wp_ajax_p2flux_setup_redeliver', array( __CLASS__, 'setup_redeliver' ) );
 	}
 
 	/**
@@ -146,6 +151,7 @@ class P2Flux_WC_Ajax {
 			} catch ( \Exception $e ) {
 				continue;
 			}
+			P2Flux_WC_Payments::observe( $order, $intent['intent'], $found );
 
 			// Part paid, window open: the buyer is asked for the rest, nothing is flagged yet.
 			if ( P2Flux_WC_Payments::tron_short( $order, $found ) ) {
@@ -399,6 +405,112 @@ class P2Flux_WC_Ajax {
 		}
 
 		wp_send_json_success( $result );
+	}
+
+	/**
+	 * Admin: what the store's Tron wallet signs (TronLink) to refund a duplicate USDT payment, or to ask P2Flux to
+	 * send a Tron signup's details again. Moves nothing.
+	 *
+	 * @return void
+	 */
+	public static function duplicate_wallet() {
+		$order   = self::admin_order();
+		$request = P2Flux_WC_Refunds::wallet_message( $order, P2Flux_WC_Refunds::tron_wallet( $order ) );
+		if ( is_wp_error( $request ) ) {
+			wp_send_json_error( array( 'message' => $request->get_error_message() ), 400 );
+		}
+
+		wp_send_json_success( $request );
+	}
+
+	/**
+	 * Admin: reserve one duplicate payment's refund (by its refund reference) and get the refund page.
+	 *
+	 * @return void
+	 */
+	public static function duplicate_prepare() {
+		$order    = self::admin_order();
+		$prepared = P2Flux_WC_Duplicates::prepare( $order, self::posted( 'ref' ), self::proof() );
+		if ( is_wp_error( $prepared ) ) {
+			wp_send_json_error( array( 'message' => $prepared->get_error_message() ), 400 );
+		}
+
+		wp_send_json_success( $prepared );
+	}
+
+	/**
+	 * Admin: a duplicate's refund was sent; confirm it with P2Flux and record it on the duplicate.
+	 *
+	 * @return void
+	 */
+	public static function duplicate_verify() {
+		$order = self::admin_order();
+		$hash  = self::posted( 'refund_tx_hash' );
+		if ( '' !== $hash && ! preg_match( '/^(0x)?[0-9a-fA-F]{64}$/D', $hash ) ) {
+			wp_send_json_error( array( 'message' => __( 'That is not a transaction hash.', 'p2flux-for-woocommerce' ) ), 400 );
+		}
+		$result = P2Flux_WC_Duplicates::verify( $order, self::posted( 'ref' ), $hash );
+		if ( is_wp_error( $result ) ) {
+			wp_send_json_error( array( 'message' => $result->get_error_message() ), 400 );
+		}
+
+		wp_send_json_success( $result );
+	}
+
+	/**
+	 * Admin: record a refund sent by hand for a duplicate P2Flux cannot refund (a duplicate subscription).
+	 *
+	 * @return void
+	 */
+	public static function duplicate_record() {
+		$order  = self::admin_order();
+		$result = P2Flux_WC_Duplicates::record_manual( $order, self::posted( 'ref' ), self::posted( 'refund_tx_hash' ) );
+		if ( is_wp_error( $result ) ) {
+			wp_send_json_error( array( 'message' => $result->get_error_message() ), 400 );
+		}
+
+		wp_send_json_success( $result );
+	}
+
+	/**
+	 * Admin: ask P2Flux to send a paid Tron signup's `subscription.created` again (the store's Tron wallet signs).
+	 *
+	 * @return void
+	 */
+	public static function setup_redeliver() {
+		$order  = self::admin_order();
+		$answer = P2Flux_WC_Jobs::redeliver_tron_signup( $order, self::proof() );
+		if ( is_wp_error( $answer ) ) {
+			wp_send_json_error( array( 'message' => $answer->get_error_message() ), 400 );
+		}
+
+		wp_send_json_success( array( 'message' => $answer ) );
+	}
+
+	/**
+	 * One posted text field.
+	 *
+	 * @param string $field Name.
+	 * @return string
+	 */
+	private static function posted( $field ) {
+		return isset( $_POST[ $field ] ) ? sanitize_text_field( wp_unslash( $_POST[ $field ] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- admin_order() checked the nonce before any caller reads a field.
+	}
+
+	/**
+	 * The Tron wallet signature an admin request carries (TronLink), used once and never kept.
+	 *
+	 * @return array<string,string>
+	 */
+	private static function proof() {
+		$proof = array();
+		foreach ( array( 'wallet', 'signature', 'issued_at' ) as $field ) {
+			if ( '' !== self::posted( $field ) ) {
+				$proof[ $field ] = self::posted( $field );
+			}
+		}
+
+		return $proof;
 	}
 
 	/**

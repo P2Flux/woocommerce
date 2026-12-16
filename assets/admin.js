@@ -65,7 +65,9 @@
 					}
 
 					popup.location = response.data.url;
-					watch( popup, orderId );
+					watch( popup, function ( txHash ) {
+						verify( orderId, txHash );
+					} );
 				} )
 				.catch( function ( error ) {
 					popup.close();
@@ -87,13 +89,14 @@
 	 * USDT on Tron: the store's Tron wallet signs, in TronLink in this browser, the message the store hands
 	 * over (a merchant token message: it moves nothing). Only the signature goes to the store, for one refund.
 	 */
-	function tronProof( orderId ) {
+	function tronProof( orderId, walletAction, tell ) {
+		tell = tell || say;
 		var link = window.tronLink;
 		if ( ! link && ! window.tronWeb ) {
 			return Promise.reject( stop( config.i18n.tronlink ) );
 		}
 		var request;
-		return post( 'p2flux_refund_wallet', { order_id: orderId } )
+		return post( walletAction || 'p2flux_refund_wallet', { order_id: orderId } )
 			.then( function ( response ) {
 				if ( ! response || ! response.success ) {
 					throw stop( response && response.data ? response.data.message : '' );
@@ -113,13 +116,13 @@
 				if ( ! web.trx || ! web.trx.signMessageV2 ) {
 					throw stop( config.i18n.tronlink );
 				}
-				say( config.i18n.signing );
+				tell( config.i18n.signing );
 				return web.trx.signMessageV2( request.message ).catch( function () {
 					throw stop( config.i18n.notSigned );
 				} );
 			} )
 			.then( function ( signature ) {
-				say( config.i18n.sending );
+				tell( config.i18n.sending );
 				return {
 					wallet: request.wallet,
 					issued_at: request.issued_at,
@@ -145,7 +148,7 @@
 		} );
 	}
 
-	function watch( popup, orderId ) {
+	function watch( popup, onTransfer ) {
 		var origin = null;
 
 		window.addEventListener( 'message', function ( event ) {
@@ -169,7 +172,7 @@
 			// Sent as soon as the wallet broadcasts, and again when it confirms. Both are recorded:
 			// the first is what stops this screen ever offering to send a second transfer.
 			if ( 'p2flux.refund.sent' === data.type || 'p2flux.refund.confirmed' === data.type ) {
-				verify( orderId, data.tx_hash );
+				onTransfer( data.tx_hash );
 			}
 		} );
 	}
@@ -249,6 +252,149 @@
 				} )
 				.catch( function () {
 					setupCheck.disabled = false;
+				} );
+		} );
+	}
+
+	/*
+	 * Duplicate payments: each refunded by its own refund reference, through the same hosted page, and recorded on
+	 * the duplicate only (never a WooCommerce refund). Same rules: a transfer that exists is only ever re-checked.
+	 */
+	var dupLine = document.getElementById( 'p2flux-dup-status' );
+	function dupSay( text ) {
+		if ( dupLine ) {
+			dupLine.textContent = text;
+		}
+	}
+	function dupButtons( disabled ) {
+		Array.prototype.forEach.call( document.querySelectorAll( '.p2flux-dup-refund, .p2flux-dup-recheck, .p2flux-dup-record' ), function ( button ) {
+			button.disabled = disabled;
+		} );
+	}
+	function dupVerify( orderId, ref, txHash, tries ) {
+		tries = tries || 0;
+		if ( tries >= MAX_TRIES ) {
+			dupSay( config.i18n.notSeen );
+			dupButtons( false );
+			return;
+		}
+		dupSay( config.i18n.confirming );
+		var again = function ( delay ) {
+			window.setTimeout( function () {
+				dupVerify( orderId, ref, txHash, tries + 1 );
+			}, delay );
+		};
+		post( 'p2flux_duplicate_verify', { order_id: orderId, ref: ref, refund_tx_hash: txHash || '' } )
+			.then( function ( response ) {
+				if ( response && response.success && 'refunded' === response.data.status ) {
+					dupSay( config.i18n.refunded );
+					window.location.reload();
+					return;
+				}
+				if ( response && response.success && 'confirming' === response.data.status ) {
+					again( 5000 );
+					return;
+				}
+				dupSay( response && response.data ? response.data.message : '' );
+				dupButtons( false );
+			} )
+			.catch( function () {
+				again( 10000 );
+			} );
+	}
+	Array.prototype.forEach.call( document.querySelectorAll( '.p2flux-dup-refund' ), function ( button ) {
+		button.addEventListener( 'click', function () {
+			var orderId = button.getAttribute( 'data-order' );
+			var ref = button.getAttribute( 'data-ref' );
+			var popup = window.open( 'about:blank', 'p2fluxRefund', 'width=460,height=680' );
+			if ( ! popup ) {
+				dupSay( config.i18n.blocked );
+				return;
+			}
+			dupButtons( true );
+			dupSay( config.i18n.sending );
+			var proof = 'tron' === button.getAttribute( 'data-network' ) ? tronProof( orderId, 'p2flux_duplicate_wallet', dupSay ) : Promise.resolve( {} );
+			proof
+				.then( function ( signed ) {
+					return post( 'p2flux_duplicate_prepare', Object.assign( { order_id: orderId, ref: ref }, signed ) );
+				} )
+				.then( function ( response ) {
+					if ( ! response || ! response.success ) {
+						popup.close();
+						dupSay( response && response.data ? response.data.message : '' );
+						dupButtons( false );
+						return;
+					}
+					popup.location = response.data.url;
+					watch( popup, function ( txHash ) {
+						dupVerify( orderId, ref, txHash );
+					} );
+				} )
+				.catch( function ( error ) {
+					popup.close();
+					if ( error && error.p2flux ) {
+						dupSay( error.p2flux );
+					}
+					dupButtons( false );
+				} );
+		} );
+	} );
+	Array.prototype.forEach.call( document.querySelectorAll( '.p2flux-dup-recheck' ), function ( button ) {
+		button.addEventListener( 'click', function () {
+			dupButtons( true );
+			dupVerify( button.getAttribute( 'data-order' ), button.getAttribute( 'data-ref' ), '' );
+		} );
+	} );
+	// A duplicate P2Flux cannot refund (a Tron subscription payment): the merchant's own transfer, recorded as evidence.
+	Array.prototype.forEach.call( document.querySelectorAll( '.p2flux-dup-record' ), function ( button ) {
+		button.addEventListener( 'click', function () {
+			var field = button.previousElementSibling;
+			var tx = field && field.value ? field.value.trim() : '';
+			if ( ! /^(0x)?[0-9a-fA-F]{64}$/.test( tx ) ) {
+				return;
+			}
+			dupButtons( true );
+			post( 'p2flux_duplicate_record', { order_id: button.getAttribute( 'data-order' ), ref: button.getAttribute( 'data-ref' ), refund_tx_hash: tx } )
+				.then( function ( response ) {
+					if ( response && response.success ) {
+						dupSay( config.i18n.recorded );
+						window.location.reload();
+						return;
+					}
+					dupSay( response && response.data ? response.data.message : '' );
+					dupButtons( false );
+				} )
+				.catch( function () {
+					dupButtons( false );
+				} );
+		} );
+	} );
+
+	// A Tron signup P2Flux reports paid whose details never arrived: the store's Tron wallet asks for them again.
+	var redeliver = document.getElementById( 'p2flux-setup-redeliver' );
+	if ( redeliver ) {
+		redeliver.addEventListener( 'click', function () {
+			var line = document.getElementById( 'p2flux-setup-status' );
+			var tell = function ( text ) {
+				if ( line ) {
+					line.textContent = text;
+				}
+			};
+			var orderId = redeliver.getAttribute( 'data-order' );
+			redeliver.disabled = true;
+			tronProof( orderId, 'p2flux_duplicate_wallet', tell )
+				.then( function ( signed ) {
+					return post( 'p2flux_setup_redeliver', Object.assign( { order_id: orderId }, signed ) );
+				} )
+				.then( function ( response ) {
+					tell( response && response.data ? response.data.message : '' );
+					redeliver.disabled = false;
+				} )
+				.catch( function ( error ) {
+					if ( error && error.p2flux ) {
+						tell( error.p2flux );
+					}
+					redeliver.disabled = false;
 				} );
 		} );
 	}

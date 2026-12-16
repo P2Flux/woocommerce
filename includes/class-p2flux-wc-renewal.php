@@ -260,11 +260,14 @@ class P2Flux_WC_Renewal {
 					'outcome'      => 'cancel',
 					'order_status' => 'cancelled',
 					'collection'   => P2Flux_WC_Collection::CANCELLED,
-					'note'         => 'PERMISSION_REVOKED' === $status
+					'note'         => 'PERMISSION_REVOKED' === $status && 'DUPLICATE_SETUP_USE' === ( $result->reason ?? null )
+						// Tron (H): a second subscription of one signup. Never renewed; its first payment is the merchant's to refund.
+						? 'P2Flux refused this charge: this authorization is a second subscription paid from one signup (duplicate of ' . ( $result->duplicateOf ?? '?' ) . '). It is never charged again. Refund its first payment from your Tron wallet.'
+						: ( 'PERMISSION_REVOKED' === $status
 						? 'The customer revoked this authorization on chain. No further charges are possible.'
 						: ( 'PAYER_SANCTIONED' === $status
 							? 'P2Flux cannot process payments from this customer\'s wallet (sanctions screening). No transaction was submitted and no further charges will be attempted.'
-							: 'The authorization has expired. No further charges are possible.' ),
+							: 'The authorization has expired. No further charges are possible.' ) ),
 					'notify'       => true,
 				)
 			);

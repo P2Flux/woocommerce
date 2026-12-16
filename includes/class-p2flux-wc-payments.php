@@ -172,10 +172,13 @@ class P2Flux_WC_Payments {
 			$terms['tron_recipient'] = $context['tron_recipient'];
 		}
 
+		// A dual order also asks to hear of a second payment (payment.duplicate); a Base-only order asks nothing new.
+		$notify = ! empty( $context['tron_recipient'] ) ? self::duplicate_notice( $order ) : array();
+
 		try {
 			try {
 				// The mode field only when sponsored (native is the API's default). Tron takes none of them.
-				$created = $client->createPayment( $terms + ( $tron ? array() : self::mode_terms( $context, $mode ) ) );
+				$created = self::create( $client, $terms + ( $tron ? array() : self::mode_terms( $context, $mode ) ), $notify, $order );
 			} catch ( \P2FluxWC\Vendor\P2Flux\P2FluxException $e ) {
 				if ( P2Flux_WC_Sponsorship::SPONSORED !== $mode
 					|| ( 0 !== strpos( $e->status, 'PAYMENT_TOKEN_GAS' ) && 'AMOUNT_OUT_OF_BOUNDS' !== $e->status ) ) {
@@ -184,7 +187,7 @@ class P2Flux_WC_Payments {
 				P2Flux_WC_Logger::log( 'sponsored intent refused, minting a native one', array( 'order' => $order->get_id(), 'error' => $e->status ) );
 				P2Flux_WC_Sponsorship::mark_unavailable( $context['environment'] );
 				$mode    = P2Flux_WC_Sponsorship::NATIVE;
-				$created = $client->createPayment( $terms + self::mode_terms( $context, $mode ) );
+				$created = self::create( $client, $terms + self::mode_terms( $context, $mode ), $notify, $order );
 			}
 		} catch ( \Exception $e ) {
 			P2Flux_WC_Logger::error( 'could not create a payment intent', array( 'order' => $order->get_id(), 'error' => $e->getMessage() ) );
@@ -218,6 +221,10 @@ class P2Flux_WC_Payments {
 		if ( ! empty( $context['tron_recipient'] ) ) {
 			$intent['tron_recipient'] = (string) $context['tron_recipient'];
 		}
+		if ( ! empty( $created['notify_duplicates'] ) ) {
+			// P2Flux watches it: its `payment.duplicate` event names this intent (P2Flux_WC_Webhook).
+			$intent['notify_duplicates'] = true;
+		}
 
 		P2Flux_WC_Intents::add( $order, $intent );
 
@@ -231,6 +238,69 @@ class P2Flux_WC_Payments {
 		P2Flux_WC_Jobs::schedule_recovery( $order->get_id() );
 
 		return $intent;
+	}
+
+	/**
+	 * What a dual order adds to its payment so P2Flux reports a second payment at once (`payment.duplicate`, opt-in):
+	 * the store's webhook address for this order. Nothing for a store P2Flux cannot reach.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return array<string,mixed>
+	 */
+	private static function duplicate_notice( $order ) {
+		$extras = P2Flux_WC_Webhook::setup_extras( $order );
+
+		return empty( $extras['notify_url'] ) ? array() : array(
+			'notify_url'        => $extras['notify_url'],
+			'notify_duplicates' => true,
+		);
+	}
+
+	/**
+	 * createPayment, with the duplicate notice when there is one. An API that refuses it (no webhooks, an older
+	 * deployment) still gets the payment, without it: the duplicate is then found when the order is checked again.
+	 *
+	 * @param \P2FluxWC\Vendor\P2Flux\P2FluxClient $client Client.
+	 * @param array                                 $terms  Payment terms.
+	 * @param array                                 $notify duplicate_notice().
+	 * @param WC_Order                              $order  Order.
+	 * @return array
+	 * @throws \Exception As createPayment.
+	 */
+	private static function create( $client, array $terms, array $notify, $order ) {
+		if ( ! $notify ) {
+			return $client->createPayment( $terms );
+		}
+		try {
+			return $client->createPayment( $terms + $notify );
+		} catch ( \P2FluxWC\Vendor\P2Flux\P2FluxException $e ) {
+			if ( 'INVALID_REQUEST' !== $e->action || 0 === strpos( $e->status, 'PAYMENT_TOKEN_GAS' ) || 'AMOUNT_OUT_OF_BOUNDS' === $e->status || 'RECIPIENT_SANCTIONED' === $e->status ) {
+				throw $e;
+			}
+			P2Flux_WC_Logger::log( 'payment created without the duplicate webhook', array( 'order' => $order->get_id(), 'error' => $e->status ) );
+
+			return $client->createPayment( $terms );
+		}
+	}
+
+	/**
+	 * What every verify or recover answer may carry besides the verdict, applied the same way wherever it is read:
+	 * the order's duplicate payments (recorded apart, never applied), and a Tron payment window P2Flux extended
+	 * (a part payment; backend item G). An answer without these keys - any Base-only order's - changes nothing.
+	 *
+	 * @param WC_Order $order  Order.
+	 * @param string   $intent The intent asked about.
+	 * @param array    $answer The API's answer.
+	 * @return void
+	 */
+	public static function observe( $order, $intent, array $answer ) {
+		P2Flux_WC_Duplicates::record( $order, $intent, $answer );
+		if ( in_array( $answer['window'] ?? '', array( 'open', 'closed' ), true ) && is_int( $answer['expires_at'] ?? null )
+			&& $answer['expires_at'] > (int) $order->get_meta( '_p2flux_expires_at' ) ) {
+			// The real window, never an invented one: 'not_started' carries none. Auto-cancel and "send the rest" follow it.
+			$order->update_meta_data( '_p2flux_expires_at', $answer['expires_at'] );
+			$order->save();
+		}
 	}
 
 	/**
@@ -275,6 +345,7 @@ class P2Flux_WC_Payments {
 			if ( ! empty( $found['valid'] ) ) {
 				self::settle( $order, $active['intent'], $found );
 			}
+			self::observe( $order, $active['intent'], $found );
 
 			return $order->is_paid()
 				? array(
@@ -378,6 +449,7 @@ class P2Flux_WC_Payments {
 
 		if ( ! empty( $verdict['valid'] ) ) {
 			self::settle( $order, $intent, $verdict );
+			self::observe( $order, $intent, $verdict );
 
 			return array(
 				'status'   => 'paid',
@@ -387,6 +459,16 @@ class P2Flux_WC_Payments {
 		}
 
 		$code = isset( $verdict['code'] ) ? (string) $verdict['code'] : 'INVALID';
+
+		/* A second payment of a dual order (only those answers carry a refund_reference): the order's own recover
+		 * lists it with its amount and network, so it is recorded for a refund now - never applied. */
+		if ( 'PAYMENT_ALREADY_PROCESSED' === $code && ! empty( $verdict['refund_reference'] ) ) {
+			try {
+				self::observe( $order, $intent, $client->recoverPayment( $intent ) );
+			} catch ( \Exception $e ) {
+				P2Flux_WC_Logger::log( 'duplicate payment not listed yet', array( 'order' => $order->get_id(), 'error' => $e->getMessage() ) );
+			}
+		}
 
 		if ( 'PAYMENT_CONFIRMING' === $code ) {
 			// On chain, not settled deep enough yet. The customer has paid; the page keeps asking
@@ -613,6 +695,10 @@ class P2Flux_WC_Payments {
 		$order->update_meta_data( '_p2flux_settled_intent', $intent );
 		$order->update_meta_data( '_p2flux_contract_version', P2Flux_WC_Client::stored_version( P2Flux_WC_Intents::find( $order, $intent ) ) );
 		$order->update_meta_data( '_p2flux_paid_units', (int) $paid_units );
+		// Only a dual order's answer names it (Base-only answers do not): how this payment is refunded (backend A).
+		if ( is_string( $verdict['refund_reference'] ?? null ) && 1 === preg_match( P2Flux_WC_Duplicates::REFERENCE, $verdict['refund_reference'] ) ) {
+			$order->update_meta_data( '_p2flux_refund_reference', $verdict['refund_reference'] );
+		}
 		if ( P2Flux_WC_Networks::TRON === $network ) {
 			// Only for Tron: an order without it was paid on Base, as every order before 1.5.0.
 			$order->update_meta_data( P2Flux_WC_Networks::PAID_META, P2Flux_WC_Networks::TRON );
@@ -835,6 +921,12 @@ class P2Flux_WC_Payments {
 		$known = json_decode( (string) $order->get_meta( '_p2flux_unexpected_payment' ), true );
 		if ( is_array( $known ) && isset( $known['tx_hash'] ) && strtolower( (string) $known['tx_hash'] ) === strtolower( $hash ) ) {
 			return;
+		}
+		// Already recorded from P2Flux's duplicates list, with its refund reference: one record per payment.
+		foreach ( P2Flux_WC_Duplicates::all( $order ) as $duplicate ) {
+			if ( P2Flux_WC_Networks::tx_id( P2Flux_WC_Networks::TRON, (string) ( $duplicate['tx'] ?? '' ) ) === P2Flux_WC_Networks::tx_id( P2Flux_WC_Networks::TRON, $hash ) ) {
+				return;
+			}
 		}
 
 		$paid_amount = isset( $verdict['amount'] ) ? (string) $verdict['amount'] : '';

@@ -82,9 +82,9 @@ class P2Flux_WC_Refunds {
 		if ( $amount < 1 ) {
 			return new WP_Error( 'p2flux_amount', __( 'The amount this order paid in USDC is not recorded, so it cannot be refunded automatically.', 'p2flux-for-woocommerce' ) );
 		}
-		$tron_refund = 0 === strpos( (string) ( $original['intent'] ?? '' ), 'p2t' );
 		$wallet      = self::needs_wallet( $original );
-		$problem     = $wallet ? self::proof_problem( $order, $proof ) : null;
+		$tron_refund = $wallet || 0 === strpos( (string) ( $original['intent'] ?? '' ), 'p2t' );
+		$problem     = $wallet ? self::proof_problem( $order, $proof, self::tron_wallet( $order ) ) : null;
 		if ( null !== $problem ) {
 			return $problem;
 		}
@@ -116,6 +116,12 @@ class P2Flux_WC_Refunds {
 
 			if ( $e instanceof \P2FluxWC\Vendor\P2Flux\P2FluxException && 'MERCHANT_TOKEN_REQUIRED' === ( $e->raw['reason'] ?? '' ) ) {
 				return new WP_Error( 'p2flux_tron_wallet', __( 'P2Flux did not accept the wallet signature for this refund. Nothing was sent. Sign again with the Tron wallet this order was paid to.', 'p2flux-for-woocommerce' ) );
+			}
+
+			// P2Flux holds one open refund per payment (another amount, another screen): shown, never prepared around.
+			$open = self::in_progress( $e, $tron_refund ? 'USDT' : 'USDC' );
+			if ( null !== $open ) {
+				return $open;
 			}
 
 			// Paid through a privacy service (Hinkal): a refund to the payer would be lost, and retrying never helps.
@@ -152,7 +158,65 @@ class P2Flux_WC_Refunds {
 	public static function needs_wallet( array $original ) {
 		$intent = (string) ( $original['intent'] ?? '' );
 
-		return 0 === strpos( $intent, 'p2t' ) && 0 !== strpos( $intent, 'p2t1.' );
+		// A Base order's USDT payment, named by its `tron:` refund reference: the Base API asks the Tron wallet's token too.
+		return ( 0 === strpos( $intent, 'p2t' ) && 0 !== strpos( $intent, 'p2t1.' ) )
+			|| 0 === strpos( (string) ( $original['refund_reference'] ?? '' ), 'tron:' );
+	}
+
+	/**
+	 * The store's Tron wallet that received this order's USDT: the order's own address on a Tron order, the Tron
+	 * wallet of the Base intent that took USDT on a dual order. '' when none is recorded.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return string
+	 */
+	public static function tron_wallet( $order ) {
+		$wallet = (string) $order->get_meta( '_p2flux_recipient' );
+		if ( P2Flux_WC_Networks::valid_tron_address( $wallet ) ) {
+			return $wallet;
+		}
+		$intent = P2Flux_WC_Intents::find( $order, (string) $order->get_meta( '_p2flux_settled_intent' ) );
+		foreach ( $intent ? array( $intent ) : P2Flux_WC_Intents::all( $order ) as $item ) {
+			if ( P2Flux_WC_Networks::valid_tron_address( (string) ( $item['tron_recipient'] ?? '' ) ) ) {
+				return (string) $item['tron_recipient'];
+			}
+		}
+
+		return '';
+	}
+
+	/**
+	 * A REFUND_IN_PROGRESS from P2Flux as a sentence for the admin: the open refund's amount, whether a refund page
+	 * is sending it, and until when. Null for any other error.
+	 *
+	 * @param \Throwable $e    What prepareRefund() threw.
+	 * @param string     $coin USDC | USDT.
+	 * @return WP_Error|null
+	 */
+	public static function in_progress( $e, $coin ) {
+		$open = \P2FluxWC\Vendor\P2Flux\P2FluxClient::refundInProgress( $e );
+		if ( null === $open ) {
+			return null;
+		}
+		$amount = isset( $open['refund_amount_units'] ) && ctype_digit( $open['refund_amount_units'] ) ? P2Flux_WC_Money::display( (int) $open['refund_amount_units'] ) . ' ' . $coin : '?';
+		$until  = isset( $open['expires_at'] ) ? gmdate( 'Y-m-d H:i', max( (int) $open['expires_at'], (int) ( $open['reconcile_after'] ?? 0 ) ) ) . ' UTC' : '?';
+		$sent   = isset( $open['refund_tx_id'] ) ? ' ' . sprintf(
+			/* translators: %s: transaction id. */
+			__( 'A transfer for it was already seen: %s. Record it with “Verify refund”, never send another.', 'p2flux-for-woocommerce' ),
+			$open['refund_tx_id']
+		) : '';
+
+		return new WP_Error(
+			'p2flux_refund_in_progress',
+			sprintf(
+				/* translators: 1: amount and coin, 2: date and time. */
+				$open['reserved']
+					? __( 'P2Flux already has an open refund of %1$s for this payment, and a refund page is sending it. Nothing new was prepared and nothing was sent. Wait for it to finish (at the latest %2$s), then check again.', 'p2flux-for-woocommerce' )
+					: __( 'P2Flux already has an open refund of %1$s for this payment (prepared elsewhere, not sent yet). Nothing new was prepared and nothing was sent. Finish that one, or try again after %2$s.', 'p2flux-for-woocommerce' ),
+				$amount,
+				$until
+			) . $sent
+		);
 	}
 
 	/**
@@ -170,7 +234,18 @@ class P2Flux_WC_Refunds {
 		if ( ! self::needs_wallet( $original ) ) {
 			return new WP_Error( 'p2flux_no_wallet_needed', __( 'This refund needs no wallet signature.', 'p2flux-for-woocommerce' ) );
 		}
-		$wallet = (string) $order->get_meta( '_p2flux_recipient' );
+
+		return self::wallet_message( $order, self::tron_wallet( $order ) );
+	}
+
+	/**
+	 * The merchant-token message for one of the store's Tron wallets, for TronLink to sign (moves nothing).
+	 *
+	 * @param WC_Order $order  Order (its environment).
+	 * @param string   $wallet The Tron wallet that must sign.
+	 * @return array<string,mixed>|WP_Error wallet, message, issued_at.
+	 */
+	public static function wallet_message( $order, $wallet ) {
 		if ( ! P2Flux_WC_Networks::valid_tron_address( $wallet ) ) {
 			return new WP_Error( 'p2flux_no_wallet', __( 'The Tron wallet this order was paid to is not recorded, so it cannot be refunded automatically.', 'p2flux-for-woocommerce' ) );
 		}
@@ -196,11 +271,12 @@ class P2Flux_WC_Refunds {
 	/**
 	 * Why a wallet proof cannot be used, before any call: no signature, another wallet, too old, malformed.
 	 *
-	 * @param WC_Order $order Order.
-	 * @param array    $proof wallet, signature, issued_at.
+	 * @param WC_Order $order  Order.
+	 * @param array    $proof  wallet, signature, issued_at.
+	 * @param string   $wallet_expected The Tron wallet that must have signed.
 	 * @return WP_Error|null
 	 */
-	private static function proof_problem( $order, array $proof ) {
+	public static function proof_problem( $order, array $proof, $wallet_expected ) {
 		$wallet    = (string) ( $proof['wallet'] ?? '' );
 		$signature = (string) ( $proof['signature'] ?? '' );
 		$issued    = (int) ( $proof['issued_at'] ?? 0 );
@@ -208,7 +284,7 @@ class P2Flux_WC_Refunds {
 			return new WP_Error( 'p2flux_tron_wallet', __( 'A USDT refund on Tron is sent from your Tron wallet: sign with it in TronLink to prepare the refund. Nothing was sent.', 'p2flux-for-woocommerce' ) );
 		}
 		// The wallet the order was paid to, exactly (base58 is case-sensitive), and a fresh signature.
-		if ( $wallet !== (string) $order->get_meta( '_p2flux_recipient' ) || abs( time() - $issued ) > self::PROOF_TTL || 1 !== preg_match( '/^(0x)?[0-9a-fA-F]{130}$/D', $signature ) ) {
+		if ( '' === (string) $wallet_expected || $wallet !== (string) $wallet_expected || abs( time() - $issued ) > self::PROOF_TTL || 1 !== preg_match( '/^(0x)?[0-9a-fA-F]{130}$/D', $signature ) ) {
 			return new WP_Error( 'p2flux_tron_wallet', __( 'That signature is not from the Tron wallet this order was paid to, or it is too old. Nothing was sent; sign again.', 'p2flux-for-woocommerce' ) );
 		}
 
@@ -222,7 +298,7 @@ class P2Flux_WC_Refunds {
 	 * @param array    $proof wallet, signature, issued_at.
 	 * @return string|WP_Error
 	 */
-	private static function merchant_token( $order, array $proof ) {
+	public static function merchant_token( $order, array $proof ) {
 		$wallet    = (string) ( $proof['wallet'] ?? '' );
 		$signature = (string) ( $proof['signature'] ?? '' );
 		$issued    = (int) ( $proof['issued_at'] ?? 0 );
@@ -444,6 +520,19 @@ class P2Flux_WC_Refunds {
 			return new WP_Error( 'p2flux_no_intent', __( 'The payment intent that settled this order is not recorded.', 'p2flux-for-woocommerce' ) );
 		}
 
+		// A Base order paid in USDT on Tron (backend A): named by its refund reference, refunded through the Base API.
+		if ( P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_order( $order ) && 0 !== strpos( $intent, 'p2t' ) ) {
+			$reference = self::refund_reference( $order );
+			if ( '' === $reference ) {
+				return new WP_Error( 'p2flux_tron_dual_refund', __( 'The USDT payment of this order is not recorded well enough to refund it through P2Flux. Nothing was sent. Refund it from your own Tron wallet to the customer’s wallet, then record the refund in WooCommerce by hand.', 'p2flux-for-woocommerce' ) );
+			}
+
+			return array(
+				'intent'           => $intent,
+				'refund_reference' => $reference,
+			);
+		}
+
 		return array(
 			'intent'  => $intent,
 			'tx_hash' => $hash,
@@ -451,12 +540,30 @@ class P2Flux_WC_Refunds {
 	}
 
 	/**
+	 * The refund reference of the payment that settled this order: as P2Flux gave it, else built from the
+	 * Tron transaction (`tron:<id>`, an order settled before the API named it). P2Flux checks it against its own
+	 * records of the order before preparing anything. '' when neither exists.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return string
+	 */
+	public static function refund_reference( $order ) {
+		$stored = (string) $order->get_meta( '_p2flux_refund_reference' );
+		if ( 1 === preg_match( '/^(base:0x|tron:)[0-9a-f]{64}$/D', $stored ) ) {
+			return $stored;
+		}
+		$tx = P2Flux_WC_Networks::tx_id( P2Flux_WC_Networks::TRON, (string) $order->get_meta( P2Flux_WC_Networks::TX_ID_META ) );
+
+		return P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_order( $order ) && '' !== $tx ? 'tron:' . $tx : '';
+	}
+
+	/**
 	 * Why P2Flux cannot refund this USDT payment yet, or null when it can (or the order is not Tron).
 	 *
-	 * Two Tron cases the API does not take yet: a subscription charge on Tron, and a Base order (one
-	 * that also took USDT) that the customer paid on Tron - the Base API has no Tron refund. Nothing is
-	 * reserved and nothing is recorded: the merchant refunds from their Tron wallet, and records it in
-	 * WooCommerce by hand.
+	 * A subscription charge on Tron: the Tron API has no refund for subscription payments (Base has one - a
+	 * parity gap, reported). Nothing is reserved and nothing is recorded: the merchant refunds from their Tron
+	 * wallet, and records it in WooCommerce by hand. (A Base order paid in USDT is refunded through the Base API
+	 * by its refund reference since backend A.)
 	 *
 	 * @param WC_Order $order Order.
 	 * @return WP_Error|null
@@ -468,10 +575,6 @@ class P2Flux_WC_Refunds {
 		if ( '' !== (string) $order->get_meta( '_p2flux_auth_id' ) ) {
 			return new WP_Error( 'p2flux_tron_subscription_refund', __( 'P2Flux cannot refund a USDT subscription payment on Tron yet. Nothing was sent. Refund it from your own Tron wallet to the customer’s wallet, then record the refund in WooCommerce by hand.', 'p2flux-for-woocommerce' ) );
 		}
-		if ( 0 !== strpos( (string) $order->get_meta( '_p2flux_settled_intent' ), 'p2t' ) ) {
-			return new WP_Error( 'p2flux_tron_dual_refund', __( 'This order was paid in USDT on Tron through a Base payment, which P2Flux cannot refund automatically yet. Nothing was sent. Refund it from your own Tron wallet to the customer’s wallet, then record the refund in WooCommerce by hand.', 'p2flux-for-woocommerce' ) );
-		}
-
 		return null;
 	}
 
