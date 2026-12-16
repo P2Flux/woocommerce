@@ -482,13 +482,39 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 	}
 
 	/**
+	 * The pay page's wallet window closed without a result and the customer starts again (Base item H: another
+	 * wallet cannot use the setup the first one signed). Never for a paid or authorized order; a Tron setup is kept.
+	 *
+	 * @param WC_Order $order Parent order.
+	 * @return array|WP_Error ['mode' => 'subscribe', 'token' => ...] or ['mode' => 'collect'].
+	 */
+	public function fresh_setup( $order ) {
+		$subscription = P2Flux_WC_Subscriptions::for_order( $order, true );
+		$may          = P2Flux_WC_Jobs::base_retry( $order, $subscription );
+		if ( is_wp_error( $may ) ) {
+			return $may;
+		}
+		$rate = $this->rate();
+		if ( null === $rate ) {
+			return new WP_Error( 'p2flux_rate', __( 'The USDC exchange rate is unavailable, so this payment method cannot be used right now.', 'p2flux-for-woocommerce' ) );
+		}
+		$setup = $this->prepare_subscription( $order, $rate, 'fresh' === $may );
+		if ( is_wp_error( $setup ) ) {
+			return $setup;
+		}
+
+		return '' === (string) ( $setup['setup_token'] ?? '' ) ? array( 'mode' => 'collect' ) : array( 'mode' => 'subscribe', 'token' => (string) $setup['setup_token'] );
+	}
+
+	/**
 	 * Create the setup a customer will authorize, and remember it on the subscription.
 	 *
 	 * @param WC_Order $order Parent order.
 	 * @param string   $rate  Store currency per USDC.
+	 * @param bool     $fresh A Base setup is made anew, never the pending one re-offered (fresh_setup()).
 	 * @return array|WP_Error
 	 */
-	private function prepare_subscription( $order, $rate ) {
+	private function prepare_subscription( $order, $rate, $fresh = false ) {
 		if ( function_exists( 'wcs_get_subscriptions_for_order' ) && ! $order->get_meta( P2Flux_WC_Subscriptions::NATIVE_META ) ) {
 			$subscriptions = wcs_get_subscriptions_for_order( $order, array( 'order_type' => 'parent' ) );
 			if ( count( $subscriptions ) > 1 ) {
@@ -534,7 +560,7 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 
 		$pending = P2Flux_WC_Auth_History::pending( $subscription );
 		if ( $pending && P2Flux_WC_Auth_History::reusable( $pending ) && (int) $pending['units'] === $units && (int) $pending['period'] === $period
-			&& P2Flux_WC_Networks::of_record( $pending ) === $network ) {
+			&& P2Flux_WC_Networks::of_record( $pending ) === $network && ! ( $fresh && P2Flux_WC_Networks::TRON !== $network ) ) {
 			return $pending;
 		}
 
@@ -555,10 +581,9 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 				'period'    => $period,
 			);
 		} else {
-			/* TODO(Base item H, P2F-TRON-COMPLETE-001 round 2): core is adding single-use protection to Base setups
-			 * (one setup = one subscription, idempotent per wallet). Its API is not final: nothing is wired here and no
-			 * Base request changes. When it lands, mirror the Tron handling (setup_outcome(), `duplicate_of`,
-			 * SETUP_ALREADY_USED as "already subscribed") from the API that ships - do not guess it. */
+			/* Base item H (API from Dec 2026): the first wallet that signs a setup takes it; another wallet gets
+			 * SETUP_ALREADY_USED on the hosted page (never a second subscription). The request is unchanged; a customer
+			 * who switches wallet gets a new setup from the pay page (fresh_setup(), P2Flux_WC_Jobs::base_retry()). */
 			$terms = array(
 				'recipient' => $recipient,
 				'amount'    => P2Flux_WC_Money::format( $units ),

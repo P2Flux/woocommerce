@@ -53,16 +53,30 @@ function check( $label, $condition, $detail = '' ) {
 	echo "  FAIL  {$label}  {$detail}\n";
 }
 
-/** The gateway's period helper, which the charger consults. The real class needs WooCommerce. */
-class P2Flux_WC_Gateway {
-	public static function billing_period( $subscription ) {
-		// As the real one in test mode: `p2flux_wc_period_seconds` gives the 60-second periods of a Nile walk.
-		return (int) apply_filters( 'p2flux_wc_period_seconds', P2Flux_WC_Money::period_seconds( $subscription->get_billing_period(), $subscription->get_billing_interval() ), $subscription );
+/** The parts of WooCommerce's gateway base the plugin's gateway uses, with WooCommerce's behaviour (as tests/tron-ui.php). */
+#[\AllowDynamicProperties]
+class WC_Payment_Gateway {
+	public $id;
+	public $settings = array();
+	public $form_fields = array();
+	public function init_settings() {
+		$stored         = get_option( 'woocommerce_' . $this->id . '_settings', array() );
+		$this->settings = is_array( $stored ) ? $stored : array();
 	}
-	public static function valid_recipient( $address ) {
-		return P2Flux_WC_Networks::valid_base_address( $address );
+	public function get_option( $key, $empty_value = null ) {
+		return isset( $this->settings[ $key ] ) ? $this->settings[ $key ] : ( isset( $this->form_fields[ $key ]['default'] ) ? $this->form_fields[ $key ]['default'] : $empty_value );
 	}
 }
+if ( ! function_exists( 'plugins_url' ) ) {
+	function plugins_url( $path = '', $file = '' ) {
+		return 'https://shop.example/wp-content/plugins/p2flux/' . $path;
+	}
+}
+if ( ! defined( 'P2FLUX_WC_FILE' ) ) {
+	define( 'P2FLUX_WC_FILE', __DIR__ . '/../p2flux-for-woocommerce.php' );
+}
+require __DIR__ . '/../includes/class-p2flux-wc-native-product.php';
+require __DIR__ . '/../includes/class-p2flux-wc-gateway.php';
 
 // --- the WordPress HTTP API, recorded ------------------------------------------------------------
 
@@ -1282,6 +1296,71 @@ $bs = p2flux_test_register_subscription( new P2Flux_Test_Subscription( 971, 'pen
 P2Flux_WC_Auth_History::set_pending( $bs, array( 'purpose' => 'initial', 'setup_token' => 'p2fsetup1.b', 'salt' => '0x2', 'expires' => time() - 60, 'units' => 12990000, 'period' => 86400, 'recipient' => BASE_WALLET, 'environment' => 'test' ) );
 p2flux_test_reset_calls();
 check( 'Base: a Base setup is replaced exactly as before, nothing asked', true === P2Flux_WC_Jobs::may_replace_tron_setup( $ro, $bs ) && 0 === count( p2flux_test_calls() ) );
+
+// =================================================================================================
+echo "\nBase item H: another wallet gets a fresh setup from the pay page, never a second charge\n";
+
+settings();
+$gw = new P2Flux_WC_Gateway();
+/** A Base signup: subscription $id - 1000, parent $id, its setup offered on the pay page a minute ago. */
+$base_signup = static function ( $id ) {
+	$sub    = p2flux_test_register_subscription( new P2Flux_Test_Subscription( $id - 1000, 'pending' ) );
+	$parent = p2flux_test_register_order( new P2Flux_Suite_Order( $id, 'pending' ) );
+	$sub->related        = array( $id );
+	$sub->billing_period = 'month';
+	P2Flux_WC_Auth_History::set_pending( $sub, array( 'purpose' => 'initial', 'setup_token' => 'p2u1.first-' . $id, 'salt' => '0x01', 'expires' => time() + 3600,
+		'reuse_until' => time() + 800, 'units' => 12990000, 'period' => P2Flux_WC_Gateway::billing_period( $sub ), 'recipient' => BASE_WALLET, 'environment' => 'test', 'order_id' => $id, 'allowance' => 'unlimited' ) );
+
+	return array( $sub, $parent );
+};
+p2flux_test_respond( '/v1/subscriptions', static function ( $payload ) {
+	return array( 200, array( 'setup_token' => 'p2u1.fresh-' . count( p2flux_test_calls( '/v1/subscriptions' ) ), 'salt' => '0x02', 'amount' => $payload['amount'], 'expires_at' => time() + 86400, 'checkout_valid_until' => time() + 900 ) );
+} );
+
+list( $bsub, $border ) = $base_signup( 1990 );
+$before = new ReflectionMethod( 'P2Flux_WC_Gateway', 'prepare_subscription' );
+p2flux_test_reset_calls();
+$again = $before->invoke( $gw, $border, '1' );
+check( 'the checkout itself (process_payment) still re-offers the order\'s open setup: a double submit is one setup', 'p2u1.first-1990' === ( $again['setup_token'] ?? '' ) && 0 === count( p2flux_test_calls() ) );
+p2flux_test_reset_calls();
+$fresh = $gw->fresh_setup( $border );
+$made  = p2flux_test_calls( '/v1/subscriptions' );
+check( 'H: after a window closed, a Base retry gets a NEW setup (not the one another wallet may have signed)', is_array( $fresh ) && 'subscribe' === $fresh['mode']
+	&& 'p2u1.first-1990' !== $fresh['token'] && 1 === count( $made ) && $fresh['token'] === P2Flux_WC_Auth_History::pending( $bsub )['setup_token'] );
+check( 'H: the new setup asks exactly what a Base setup always asked (no new field)',
+	array( 'recipient', 'amount', 'period', 'allowance', 'contract_version', 'merchant_ref', 'notify_url', 'return_url' ) === array_keys( $made[0]['payload'] ) );
+
+$border->paid = true;
+p2flux_test_reset_calls();
+$no = $gw->fresh_setup( $border );
+check( 'H: never a new setup for a paid order (it would be a second charge); nothing asked', is_wp_error( $no ) && 'p2flux_paid' === $no->get_error_code() && 0 === count( p2flux_test_calls() ) );
+$border->paid = false;
+
+P2Flux_WC_Auth_History::activate( $bsub, array( 'id' => '0x' . str_repeat( 'b1', 32 ), 'cap' => P2Flux_WC_Crypto::encrypt( 'p2s2.first' ), 'environment' => 'test', 'recipient' => BASE_WALLET,
+	'units' => 12990000, 'period' => 2592000, 'start' => time(), 'salt' => '0x02', 'allowance' => 'unlimited', 'contract_version' => 2 ) );
+p2flux_test_reset_calls();
+check( 'H: authorized meanwhile (the first wallet\'s hand-off arrived): collect, no new setup', array( 'mode' => 'collect' ) === $gw->fresh_setup( $border ) && 0 === count( p2flux_test_calls() ) );
+$border->paid = true;
+check( 'H: authorized and paid: collect (the store finishes its own first charge), never a new setup', 'collect' === P2Flux_WC_Jobs::base_retry( $border, $bsub ) );
+$border->paid = false;
+
+list( $tsub, $torder ) = $base_signup( 1991 );
+P2Flux_WC_Auth_History::set_pending( $tsub, array( 'purpose' => 'initial', 'setup_token' => 'p2tsetup1.keep', 'salt' => '0x03', 'expires' => time() + 3600, 'reuse_until' => time() + 800,
+	'units' => 12990000, 'period' => 2592000, 'recipient' => TRON_WALLET, 'environment' => 'test', 'order_id' => 1991, 'network' => 'tron' ) );
+check( 'H: a Tron setup is not replaced here (its own reservation and by-setup rules)', 'keep' === P2Flux_WC_Jobs::base_retry( $torder, $tsub ) );
+check( 'H: no subscription: refused', is_wp_error( P2Flux_WC_Jobs::base_retry( $torder, null ) ) );
+list( $nsub, $norder ) = $base_signup( 1992 );
+check( 'H: a Base setup, nothing authorized, unpaid: fresh', 'fresh' === P2Flux_WC_Jobs::base_retry( $norder, $nsub ) );
+
+// The first wallet's capability arriving after the fresh setup is not this order's any more: never stored, never charged.
+p2flux_test_respond( '/v1/subscriptions/status', array( 'subscription_id' => '0x' . str_repeat( 'a1', 32 ), 'terms' => array( 'recipient' => BASE_WALLET, 'amount_units' => '12990000',
+	'period' => P2Flux_WC_Gateway::billing_period( $nsub ), 'start' => time(), 'end' => 0, 'salt' => '0x01' ) ) );
+$late = P2Flux_WC_Activation::store( $nsub, $norder, 'p2s2.late-first-wallet' );
+check( 'H: ...with the original setup still pending, the first wallet\'s capability is stored as before', true === $late && null !== P2Flux_WC_Auth_History::active( $nsub ) );
+list( $msub, $morder ) = $base_signup( 1993 );
+$gw->fresh_setup( $morder );
+$late = P2Flux_WC_Activation::store( $msub, $morder, 'p2s2.late-first-wallet' );
+check( 'H: after a fresh setup, a late hand-off of the old one is refused (SETUP_MISMATCH): one subscription per order', is_wp_error( $late ) && null === P2Flux_WC_Auth_History::active( $msub ) );
 
 // =================================================================================================
 echo "\nBase-only stores keep their 1.4.0 strings (translations)\n";

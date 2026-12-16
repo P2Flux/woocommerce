@@ -473,5 +473,12 @@ switch); an answer without the list (any Base-only order) writes nothing.
   `subscription.created` arrives and activates through the usual door.
 - **Payment window (G).** A Tron answer with `window` open/closed and a later `expires_at` moves the order's
   `_p2flux_expires_at` (a part payment extends it); `not_started` invents none, and it never shortens.
-- **Not here.** Base item H (single-use Base setups) is still being built in core: a TODO in the gateway, no
-  Base request changes. Payment links are not used by this plugin, so item C needs nothing here.
+- **Base item H.** Core takes a Base setup for the first wallet that signs it (same wallet again: its own
+  subscription back; another: SETUP_ALREADY_USED, reason SETUP_USED_BY_OTHER_WALLET, on the hosted page). The pay
+  page re-offers its order's setup for ~15 minutes, so after a wallet window closed without a result the next
+  click opens the window at once, asks `wc-ajax=p2flux_setup` (`P2Flux_WC_Gateway::fresh_setup()`, decided by
+  `P2Flux_WC_Jobs::base_retry()`): paid order - refused; authorized meanwhile - collect; a Tron setup - kept (its
+  reservation and by-setup rules); else a new Base setup replaces the pending one. The first wallet's capability
+  arriving later no longer matches the pending setup's salt (SETUP_MISMATCH): never stored, never charged - Base
+  subscriptions are charged only by this store. `process_payment` keeps re-offering the open setup.
+- **Not here.** Payment links are not used by this plugin, so item C needs nothing here.

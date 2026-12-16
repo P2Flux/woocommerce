@@ -30,7 +30,7 @@ class P2Flux_WC_Ajax {
 	 * @return void
 	 */
 	public static function init() {
-		foreach ( array( 'verify', 'check', 'activate', 'mode', 'state' ) as $endpoint ) {
+		foreach ( array( 'verify', 'check', 'activate', 'mode', 'state', 'setup' ) as $endpoint ) {
 			add_action( 'wc_ajax_p2flux_' . $endpoint, array( __CLASS__, $endpoint ) );
 			add_action( 'wc_ajax_nopriv_p2flux_' . $endpoint, array( __CLASS__, $endpoint ) );
 		}
@@ -329,6 +329,28 @@ class P2Flux_WC_Ajax {
 				'paid'       => $order->is_paid(),
 			)
 		);
+	}
+
+	/**
+	 * The pay page's wallet window closed without a result and the customer opens it again: a fresh Base setup
+	 * (another wallet cannot use the one the first wallet signed), or "collect" when the order is authorized already.
+	 * Never a new setup for a paid order.
+	 *
+	 * @return void
+	 */
+	public static function setup() {
+		$order = self::authorized_order();
+		if ( ! $order ) {
+			wp_send_json_error( array( 'code' => 'FORBIDDEN' ), 403 );
+		}
+		$gateways = function_exists( 'WC' ) && WC()->payment_gateways() ? WC()->payment_gateways()->payment_gateways() : array();
+		$answer   = empty( $gateways['p2flux'] ) ? new WP_Error( 'p2flux_unavailable', __( 'P2Flux could not be reached. Please try again in a moment.', 'p2flux-for-woocommerce' ) )
+			: $gateways['p2flux']->fresh_setup( $order );
+		if ( is_wp_error( $answer ) ) {
+			wp_send_json_error( array( 'code' => $answer->get_error_code(), 'message' => $answer->get_error_message() ), 400 );
+		}
+
+		wp_send_json_success( $answer );
 	}
 
 	/**

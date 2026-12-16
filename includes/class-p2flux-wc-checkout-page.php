@@ -366,6 +366,7 @@ class P2Flux_WC_Checkout_Page {
 				'check'    => WC_AJAX::get_endpoint( 'p2flux_check' ),
 				'activate' => WC_AJAX::get_endpoint( 'p2flux_activate' ),
 				'state'    => WC_AJAX::get_endpoint( 'p2flux_state' ),
+				'setup'    => WC_AJAX::get_endpoint( 'p2flux_setup' ),
 				'mode'     => WC_AJAX::get_endpoint( 'p2flux_mode' ),
 			),
 			'redirect' => $order->get_checkout_order_received_url(),

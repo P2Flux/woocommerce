@@ -66,7 +66,15 @@
     a PAID one is never cancelled and "Request the details again" (TronLink signs) has P2Flux send its
     `subscription.created` again. No new Tron setup replaces an earlier one that is already paid.
   - The Tron payment window (G): a window P2Flux extended moves the order's wait; "not started" invents none.
-  - Base-only stores: no new request field, meta, note, query or page output.
+  - Base item H (API from Dec 2026: a Base setup belongs to the first wallet that signs it; another wallet gets
+    SETUP_ALREADY_USED on the hosted page, which sends the customer back to the store): after a wallet window
+    closed without a result, the pay page asks the store for a fresh setup before opening the next one
+    (`wc-ajax=p2flux_setup`). Never for a paid order; an order authorized meanwhile collects its first payment
+    instead; a Tron setup keeps its own rules. A late hand-off of the replaced setup is not stored (one subscription
+    per order, and Base subscriptions are charged only by the store). The checkout itself still re-offers the open
+    setup (a double submit is one setup). The setup request is unchanged.
+  - Base-only stores: no new request field, meta, note, query or page output, except the fresh setup above (a
+    second Base setup request, the same as the first, when a customer reopens a closed wallet window).
 - Vendored sdk-php is an unreleased feat/tron commit; a release needs sdk-php v0.17.0 (release-check refuses it).
 
 ## 1.4.0 - 2026-12-01

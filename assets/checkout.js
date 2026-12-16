@@ -26,6 +26,8 @@
 	var settled = false;
 	// True once the first payment is being asked for: by the wallet window's message, or by the watch below.
 	var activating = false;
+	// A Base subscription window closed without a result: the next one gets a fresh setup (Base item H).
+	var freshSetup = false;
 	var openedToken = '';
 	var modeLink = document.getElementById( 'p2flux-mode' );
 	var gasNote = document.getElementById( 'p2flux-gas-note' );
@@ -244,6 +246,7 @@
 			}
 			if ( popup && popup.closed ) {
 				window.clearInterval( timer );
+				freshSetup = 'subscribe' === config.mode && ! config.tron && !! config.ajax.setup;
 				say( config.i18n.closed, 'warn' );
 				offerCheck();
 			}
@@ -394,6 +397,11 @@
 				return;
 			}
 
+			if ( freshSetup ) {
+				reopenWithFreshSetup();
+				return;
+			}
+
 			popup = window.open( hostedUrl(), 'p2flux', 'width=460,height=680' );
 
 			if ( ! popup ) {
@@ -406,6 +414,53 @@
 			watchAuthorized();
 			watchPaid();
 		} );
+	}
+
+	/**
+	 * Base item H: a setup belongs to the first wallet that signs it, and another wallet is refused on the hosted page
+	 * ("go back to the store and start again"). So after a window closed without a result, the next one asks the store
+	 * for a fresh setup first. The window opens straight from the click (a later one is blocked) and is pointed at the
+	 * checkout once the store answers. The store never makes one for a paid order; authorized already: collect.
+	 */
+	function reopenWithFreshSetup() {
+		popup = window.open( '', 'p2flux', 'width=460,height=680' );
+		if ( ! popup ) {
+			say( config.i18n.blocked, 'bad' );
+			return;
+		}
+		say( config.i18n.opening, 'busy' );
+		var giveUp = function ( text ) {
+			if ( popup && ! popup.closed ) {
+				popup.close();
+			}
+			popup = null;
+			say( text || config.i18n.retry, 'bad' );
+		};
+		post( config.ajax.setup, {} )
+			.then( function ( response ) {
+				var result = response && response.data ? response.data : {};
+				if ( response && response.success && 'collect' === result.mode ) {
+					if ( popup && ! popup.closed ) {
+						popup.close();
+					}
+					popup = null;
+					config.mode = 'collect';
+					activate( '' );
+					return;
+				}
+				if ( ! response || ! response.success || ! result.token || ! popup || popup.closed ) {
+					giveUp( result.message );
+					return;
+				}
+				freshSetup = false;
+				config.token = result.token;
+				popup.location = hostedUrl();
+				watchPopup();
+				watchAuthorized();
+			} )
+			.catch( function () {
+				giveUp( '' );
+			} );
 	}
 
 	/**

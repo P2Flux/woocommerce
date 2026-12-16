@@ -530,6 +530,37 @@ class P2Flux_WC_Jobs {
 	}
 
 	/**
+	 * Base item H: a Base setup is taken by the first wallet that signs it (the same wallet again gets its own
+	 * subscription back; another wallet gets SETUP_ALREADY_USED / SETUP_USED_BY_OTHER_WALLET, and the hosted page sends
+	 * the customer back to the store). The pay page re-offers its order's setup for about 15 minutes, so a customer
+	 * whose wallet window closed without a result asks for a fresh one here before the next window opens.
+	 *
+	 * Never a second charge for an order that is paid or already authorized: those get no new setup. A new setup
+	 * replaces the pending one, so the store keeps one subscription per order (Activation stores only a capability
+	 * of the pending setup, and only while none is active); an earlier wallet's signature whose hand-off arrives
+	 * later is then not stored and never charged (Base subscriptions are charged only by this store).
+	 *
+	 * @param WC_Order $order        The signup order.
+	 * @param object   $subscription Its subscription (or null).
+	 * @return string|WP_Error 'fresh' (make a new setup), 'keep' (a Tron setup: its own reservation rules,
+	 *                         may_replace_tron_setup()), 'collect' (authorized: collect the first payment).
+	 */
+	public static function base_retry( $order, $subscription ) {
+		if ( ! $subscription ) {
+			return new WP_Error( 'p2flux_setup', __( 'This authorization link has expired. Please start the subscription again from the checkout.', 'p2flux-for-woocommerce' ) );
+		}
+		if ( P2Flux_WC_Auth_History::active( $subscription ) ) {
+			return 'collect';
+		}
+		if ( $order->is_paid() ) {
+			return new WP_Error( 'p2flux_paid', __( 'This order is already paid. Do not pay again.', 'p2flux-for-woocommerce' ) );
+		}
+		$pending = P2Flux_WC_Auth_History::pending( $subscription, true );
+
+		return $pending && P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $pending ) ? 'keep' : 'fresh';
+	}
+
+	/**
 	 * P2Flux reports a Tron signup paid whose `subscription.created` never reached the store: said once on the
 	 * order, kept from cancellation, handed to a person. The store cannot renew it until the event arrives
 	 * ("Request the details again" in the P2Flux box: redeliver_tron_signup()).
