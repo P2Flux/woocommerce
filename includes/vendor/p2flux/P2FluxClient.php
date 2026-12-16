@@ -155,6 +155,11 @@ final class P2FluxClient
         'TRON_NOT_CONFIGURED' => 'INVALID_REQUEST',
         // A custom transport that would drop what a Tron call needs (the headers, the GET method): fix the transport.
         'TRANSPORT_TOO_OLD' => 'INVALID_REQUEST',
+        // As the APIs map them: wait for the payment's open refund (refundInProgress() reads its terms); a direct Tron
+        // setup makes one subscription only, also after it ended (`reason`: none, SETUP_RESERVED, FIRST_PAYMENT_SEEN,
+        // RESERVATION_LAPSED).
+        'REFUND_IN_PROGRESS' => 'WAIT',
+        'SETUP_ALREADY_USED' => 'INVALID_REQUEST',
     ];
 
     /** A Tron address as the Tron API takes it: base58, starting with T. */
@@ -1455,7 +1460,11 @@ final class P2FluxClient
      * `reference_salt` and (newer APIs) `merchant_ref_verified`, taken from the verified answer (never
      * from the event body).
      *
-     * @return array{confirmed: bool, event_id: string, type: string, dedupe_key?: string, reason?: string, payment?: array<string, mixed>, subscriber?: array<string, mixed>, merchant_ref?: string, merchant_ref_verified?: bool, reference_salt?: string}
+     * `payment.duplicate` is NEVER confirmed (reason DUPLICATE_PAYMENT): a second payment of a paid order. With
+     * `duplicate` (checked with the API, recover's `duplicates` entry): record it once, on its `refund_reference`, as a
+     * refund due - apart from sales, never fulfilled.
+     *
+     * @return array{confirmed: bool, event_id: string, type: string, dedupe_key?: string, reason?: string, payment?: array<string, mixed>, subscriber?: array<string, mixed>, merchant_ref?: string, merchant_ref_verified?: bool, reference_salt?: string, duplicate?: array<string, mixed>, detail?: string}
      */
     public function handleNotification(string|array $notification, array $expect): array
     {
@@ -1605,6 +1614,47 @@ final class P2FluxClient
             return $no('NOT_FOUND');
         }
 
+        /*
+         * `payment.duplicate` (opt-in `notify_duplicates`): another final payment of an order that is already paid. NEVER
+         * a payment: never confirmed, nothing to fulfil. For an intent the API is asked again (recoverPayment) and the
+         * duplicate is returned only when its answer lists that same transaction - money to refund by its
+         * refund_reference. A link's duplicate is a hint (its view has no duplicates list): reconcile with paymentLinkStatus.
+         */
+        if ($type === 'payment.duplicate') {
+            $tx = $data['tx_hash'] ?? $data['tx_id'] ?? null;
+            $bare = static fn (mixed $id): string => is_string($id) ? strtolower(self::bareTx($id)) : '';
+            if (is_string($data['intent'] ?? null) && is_string($tx)) {
+                if (!$ours($data['reference'] ?? null) || !$ours(self::intentReference($data['intent']))) {
+                    return $no('NOT_YOUR_ORDER');
+                }
+                $answer = $asked(fn () => $this->recoverPayment($data['intent']));
+                if (isset($answer['no'])) {
+                    return $answer['no'];
+                }
+                $recovered = $answer['ok'];
+                foreach (is_array($recovered['duplicates'] ?? null) ? $recovered['duplicates'] : [] as $duplicate) {
+                    if (is_array($duplicate) && preg_match('/^[0-9a-f]{64}$/', $bare($tx)) === 1 && $bare($duplicate['tx_id'] ?? null) === $bare($tx)) {
+                        return $no('DUPLICATE_PAYMENT', ['duplicate' => $duplicate]);
+                    }
+                }
+                // The other network could not be read just now: thrown, so the endpoint answers 5xx and it comes again.
+                if (($recovered['duplicates_incomplete'] ?? false) === true) {
+                    throw new P2FluxException('RPC_ERROR', 'RETRY_LATER', $recovered, 'the other network could not be read just now');
+                }
+
+                return $no('NOT_FOUND');
+            }
+            if (is_string($data['link_id'] ?? null) && is_string($tx)) {
+                if ($linkId === '' || strtolower($data['link_id']) !== $linkId) {
+                    return $no('NOT_YOUR_ORDER');
+                }
+
+                return $no('DUPLICATE_PAYMENT', ['detail' => 'A second payment through your link: never fulfil for it. Answer 2xx: it is money to refund (the event names its network, transaction and refund_reference); reconcile with paymentLinkStatus([\'manage\' => ...]).']);
+            }
+
+            return $no('MALFORMED');
+        }
+
         return $no('UNKNOWN_EVENT');
     }
 
@@ -1719,6 +1769,18 @@ final class P2FluxClient
         // Read locally first: an event for somebody else's setup costs no API call.
         if (!hash_equals($salt, strtolower($eventSalt))) {
             return $no('NOT_YOUR_SETUP');
+        }
+        /* A second subscription of one direct Tron setup (H): signed by P2Flux, so `duplicate_of` is the API's word (no
+         * status call needed). Not confirmed - no capability handed over, nothing to activate - but named, so its first
+         * payment gets refunded: its transactions and amounts are in subscriptionBySetup($setup) - the original's
+         * `first_charge`, the duplicate's `duplicates[].first_charge` (`net` = what was received). */
+        if (is_string($data['duplicate_of'] ?? null)) {
+            return $no('DUPLICATE_SETUP_USE') + [
+                'subscription_id' => strtolower($data['subscription_id']),
+                'duplicate_of' => strtolower($data['duplicate_of']),
+                'payer' => $tron ? (string) ($data['payer'] ?? '') : strtolower((string) ($data['payer'] ?? '')),
+                'network' => $tron ? 'tron' : 'base',
+            ];
         }
         // The reference is the API's own token: what IT says the terms are is what a charge will collect.
         try {
@@ -1964,6 +2026,68 @@ final class P2FluxClient
     }
 
     /**
+     * Tron: what became of a direct subscription setup, by its setup token - read only, no merchant token needed,
+     * also after the token expired. For a cron that missed `subscription.created` (closed tab, site down): mark the
+     * signup paid only when `subscribed` (period 0 paid AND confirmed) and no `duplicate_of`; period 0 is
+     * `first_charge`. It never returns the capability: get that with redeliverSubscriptionCreated() or
+     * subscriptionRegistered() (merchant token). `duplicates`: other subscriptions of the same setup - refund their
+     * first payment by hand, never activate them. `payer` only with a merchant token (or partner key). Records are
+     * kept 7 days unpaid, 30 days after you fetched an active one (else until its terms end); then `state` 'unknown'.
+     *
+     * @return array{network: 'tron', subscribed: bool, state: 'none'|'pending'|'active'|'ended'|'unknown', setup_expires_at: int, subscription_id?: string, payer?: string, start?: int, next_charge_at?: int, first_charge?: array<string, string>|null, duplicate_of?: string, duplicates?: list<array<string, mixed>>, merchant_ref?: string, merchant_ref_verified?: bool, ...}
+     */
+    public function subscriptionBySetup(string $setup): array
+    {
+        if (!self::isTronToken($setup)) {
+            throw new \InvalidArgumentException('subscriptionBySetup is a Tron call: pass a Tron setup token (p2tsetup1.)');
+        }
+
+        return $this->tronCall('/v1/subscriptions/by-setup', ['setup' => $setup]) + ['network' => 'tron'];
+    }
+
+    /**
+     * Tron: send the setup's `subscription.created` again - the SAME event (same id, subscription and capability),
+     * also after its retries ran out; never a new subscription. Needs this client's merchantToken for the receiving
+     * wallet (or a partner key). Refused: EXCHANGE_NOT_SELLER (reason MERCHANT_TOKEN_REQUIRED), PERMISSION_NOT_FOUND
+     * (reason NOT_SUBSCRIBED: nothing paid and confirmed yet), INVALID_REQUEST (reason NO_NOTIFY_URL), RATE_LIMITED
+     * (3 an hour per subscription). Answer the event with handleSubscriptionCreated().
+     *
+     * @return array{network: 'tron', subscription_id: string, event_id: string, queued: bool}
+     */
+    public function redeliverSubscriptionCreated(string $setup): array
+    {
+        if (!self::isTronToken($setup)) {
+            throw new \InvalidArgumentException('redeliverSubscriptionCreated is a Tron call: pass a Tron setup token (p2tsetup1.)');
+        }
+
+        return $this->tronCall('/v1/subscriptions/redeliver', ['setup' => $setup]) + ['network' => 'tron'];
+    }
+
+    /**
+     * The open refund behind a REFUND_IN_PROGRESS from prepareRefund(), else null. A repeat of the SAME amount
+     * answers the same refund token instead (no exception); another amount gets this. Show it to the admin (amount,
+     * expiry, whether a page reserved it) - never prepare a second refund around it.
+     *
+     * @return array{reason?: string, refund_amount_units?: string, expires_at?: int, reserved: bool, reconcile_after?: int, refund_tx_id?: string, raw: array<string, mixed>}|null
+     */
+    public static function refundInProgress(\Throwable $e): ?array
+    {
+        if (!$e instanceof P2FluxException || $e->status !== 'REFUND_IN_PROGRESS') {
+            return null;
+        }
+        $r = $e->raw;
+        $tx = $r['refund_tx_id'] ?? $r['refund_tx_hash'] ?? null;
+
+        return array_filter([
+            'reason' => is_string($r['reason'] ?? null) ? $r['reason'] : null,
+            'refund_amount_units' => is_string($r['refund_amount_units'] ?? null) ? $r['refund_amount_units'] : null,
+            'expires_at' => is_int($r['expires_at'] ?? null) ? $r['expires_at'] : null,
+            'reconcile_after' => is_int($r['reconcile_after'] ?? null) ? $r['reconcile_after'] : null,
+            'refund_tx_id' => is_string($tx) ? $tx : null,
+        ], static fn ($v): bool => $v !== null) + ['reserved' => ($r['reserved'] ?? false) === true, 'raw' => $r];
+    }
+
+    /**
      * The Tron API itself, for what this client does not wrap (GasFree, push fee, energy, a self-hosted Tron
      * checkout's finalize): POST `$path` (e.g. '/v1/subscriptions/finalize') and get the body, or a
      * P2FluxException as every other call throws. TRON_NOT_CONFIGURED when this apiUrl has no Tron API.
@@ -2098,7 +2222,8 @@ final class P2FluxClient
 
     /**
      * Link payments the Tron way (`tx_id`, `paid_units`, `paid_at`) also get Base's `tx_hash`, `amount_units` and
-     * `timestamp`, only where those are missing. A Base payment's `tx_id` is already its 0x hash.
+     * `timestamp`, only where those are missing. A Base payment's `tx_id` is already its 0x hash. A Base link's Tron
+     * payment (`network` 'tron', only `tx_hash`) gets `tx_id`, the Tron id without 0x (live Nile run 16 Dec 2026).
      *
      * @param array<string, mixed> $body
      * @return array<string, mixed>
@@ -2107,6 +2232,7 @@ final class P2FluxClient
     {
         $fill = static fn (mixed $p): mixed => !is_array($p) ? $p : $p
             + (is_string($p['tx_id'] ?? null) ? ['tx_hash' => '0x' . self::bareTx($p['tx_id'])] : [])
+            + (($p['network'] ?? null) === 'tron' && is_string($p['tx_hash'] ?? null) ? ['tx_id' => self::bareTx($p['tx_hash'])] : [])
             + (isset($p['paid_units']) ? ['amount_units' => $p['paid_units']] : [])
             + (isset($p['paid_at']) ? ['timestamp' => $p['paid_at']] : []);
         if (isset($body['payment'])) {
@@ -2140,6 +2266,12 @@ final class P2FluxClient
         $tron = self::isTronToken($original['intent'] ?? $original['manage'] ?? null);
         if ($tron) {
             self::refuseBaseOnly(['period_index' => $original['period_index'] ?? null]);
+            /* The Tron API names a payment by its tx_id: a `tron:` refund reference is exactly that. A `base:` one (a Tron
+             * order's Base payment) has no Tron route: refused here, nothing sent. */
+            $ref = $original['refund_reference'] ?? null;
+            if ($ref !== null && !(is_string($ref) && preg_match('/^tron:[0-9a-f]{64}$/D', $ref) === 1)) {
+                throw new P2FluxException('INVALID_REQUEST', 'INVALID_REQUEST', ['error' => 'INVALID_REQUEST', 'reason' => 'BASE_ONLY_OPTION', 'options' => ['refund_reference'], 'detail' => 'not available on Tron: a refund reference other than tron:<id> (a Base payment is refunded through the Base API)'], 'not available on Tron: a refund reference other than tron:<id>');
+            }
         }
 
         return $tron;
@@ -2148,8 +2280,9 @@ final class P2FluxClient
     /** A Tron refund names the payment (intent) or the link (manage) and the payment's `tx_id`, without 0x. */
     private static function tronRefundBody(array $original): array
     {
-        return array_intersect_key($original, ['intent' => 1, 'manage' => 1])
-            + ['tx_id' => self::bareTx((string) ($original['tx_hash'] ?? $original['tx_id'] ?? ''))];
+        $txId = isset($original['refund_reference']) ? substr((string) $original['refund_reference'], strlen('tron:')) : self::bareTx((string) ($original['tx_hash'] ?? $original['tx_id'] ?? ''));
+
+        return array_intersect_key($original, ['intent' => 1, 'manage' => 1]) + ['tx_id' => $txId];
     }
 
     /** Does this token belong to the Tron API: its own (`p2t...`), or a payment link carrying a Tron chain id? */
@@ -2256,11 +2389,19 @@ final class P2FluxClient
      * `<checkout>/#/refund/<refund_token>` so the merchant's wallet can send the transfer. Do not
      * store it. Reconcile later with `verifyRefund()`, which needs no token.
      *
-     * IMPORTANT: P2Flux keeps no refund history and therefore cannot tell you whether this payment
-     * was already refunded. One refund per payment is YOUR record to enforce - reserve the order row
-     * before calling this, not after.
+     * One open refund per payment (APIs from Dec 2026): while one is open, the same amount answers the SAME
+     * refund token, and another amount throws REFUND_IN_PROGRESS (action WAIT) - read its terms with
+     * P2FluxClient::refundInProgress($e) and show them, never retry blindly. That guards one OPEN refund, not
+     * your history: older APIs prepare a second refund happily, and a transfer sent outside P2Flux cannot be
+     * stopped. Keep one refund per payment in your own records too - reserve the order row before calling
+     * this, not after. The hosted refund page reserves the refund right before the wallet sends
+     * (/v1/refunds/reserve, the page's own call: nothing for your server to do).
      *
-     * @param array{intent?: string, subscription?: string, manage?: string, tx_hash?: string, tx_id?: string, period_index?: int} $original
+     * `['intent' => ..., 'refund_reference' => 'tron:<id>'|'base:0x<hash>']` names one payment of a dual order
+     * (its Tron payment, or a duplicate) by the `refund_reference` verify/recover gave it. A Base intent's
+     * `tron:` payment is prepared on the Base API with this client's merchantToken being the TRON wallet's.
+     *
+     * @param array{intent?: string, subscription?: string, manage?: string, tx_hash?: string, tx_id?: string, refund_reference?: string, period_index?: int} $original
      * @return array{refund_token: string, refund_amount: string, merchant: string, payer: string, ...}
      */
     public function prepareRefund(array $original, string $amountUnits): array
@@ -2291,7 +2432,7 @@ final class P2FluxClient
      * Still confirming is `REFUND_CONFIRMING`, which is a waiting state: poll the SAME hash. Never
      * send a second refund because the first has not confirmed yet.
      *
-     * @param array{intent?: string, subscription?: string, manage?: string, tx_hash?: string, tx_id?: string, period_index?: int} $original
+     * @param array{intent?: string, subscription?: string, manage?: string, tx_hash?: string, tx_id?: string, refund_reference?: string, period_index?: int} $original
      * @return array{status?: string, refund_tx_hash?: string, code?: string, error?: string, ...}
      */
     public function verifyRefund(array $original, string $amountUnits, string $refundTxHash): array
@@ -2309,6 +2450,10 @@ final class P2FluxClient
             }
 
             return $body + (is_string($body['refund_tx_id'] ?? null) ? ['refund_tx_hash' => '0x' . self::bareTx($body['refund_tx_id'])] : []) + ['network' => 'tron'];
+        }
+        // A Tron refund's id without 0x (a dual order's Tron payment refunded by reference): the Base API needs the 0x.
+        if (isset($original['refund_reference']) && preg_match('/^[0-9a-fA-F]{64}$/D', $refundTxHash) === 1) {
+            $refundTxHash = '0x' . $refundTxHash;
         }
         [$httpStatus, $body] = $this->post(
             '/v1/refunds/verify',

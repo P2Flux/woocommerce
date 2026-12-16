@@ -45,6 +45,10 @@ final class ChargeResult
         public readonly ?string $gasReimbursement = null,
         public readonly ?string $periodStart = null,
         public readonly ?string $periodEnd = null,
+        /** The API's reason for a refusal, e.g. DUPLICATE_SETUP_USE with PERMISSION_REVOKED (STOP_SUBSCRIPTION). */
+        public readonly ?string $reason = null,
+        /** Tron: this subscription is a second one of the same setup (`duplicateOf` = the first): never renewed. */
+        public readonly ?string $duplicateOf = null,
     ) {
     }
 
@@ -86,6 +90,8 @@ final class ChargeResult
             gasReimbursement: $str('gas_reimbursement'),
             periodStart: $str('period_start'),
             periodEnd: $str('period_end'),
+            reason: $str('reason'),
+            duplicateOf: $str('duplicate_of'),
         );
     }
 }
