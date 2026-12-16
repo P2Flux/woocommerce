@@ -150,6 +150,10 @@ class P2Flux_WC_Lifecycle {
 		if ( $expires && time() < $expires + ( $tron ? DAY_IN_SECONDS : 15 * MINUTE_IN_SECONDS ) ) {
 			return false;
 		}
+		if ( $tron && P2Flux_WC_Jobs::abandoned_tron_signup( $order ) ) {
+			P2Flux_WC_Jobs::cancel_tron_signup( $order, false ); // WooCommerce sets the status itself.
+			return true;
+		}
 		if ( $tron && ( $order->get_meta( '_p2flux_needs_attention' ) || P2Flux_WC_Jobs::flag_tron_signup( $order ) ) ) {
 			// A person decides: P2Flux reported a payment it could not settle here, or a Tron signup it never confirmed.
 			return false;

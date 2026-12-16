@@ -130,6 +130,20 @@ class P2Flux_WC_Networks {
 	}
 
 	/**
+	 * A Tron address as the API's hex form (0x + the 20 address bytes, lowercase), or '' when it is not one.
+	 *
+	 * @param mixed $address Base58 Tron address.
+	 * @return string
+	 */
+	public static function tron_hex( $address ) {
+		if ( ! self::valid_tron_address( $address ) ) {
+			return '';
+		}
+
+		return '0x' . bin2hex( substr( (string) self::base58_decode( trim( $address ) ), 1, 20 ) );
+	}
+
+	/**
 	 * Base58 to bytes, or null. Pure PHP: no bcmath or gmp needed.
 	 *
 	 * @param string $text Base58 text.

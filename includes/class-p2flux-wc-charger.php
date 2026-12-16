@@ -154,6 +154,31 @@ class P2Flux_WC_Charger {
 		$period     = $tron_first ? 0 : self::expected_period( $authorization );
 
 		/*
+		 * Tron: a renewal order is bound to the period it first tried (review 2 M1). A retry that runs after the
+		 * period ended (a fee wait, a late cron) would otherwise collect the NEXT period for this order: that
+		 * period's renewal order would then conflict, and this period would never be collected. Nothing is sent;
+		 * a person decides, and the next renewal order collects the new period.
+		 */
+		$first = P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $authorization ) && ! $tron_first
+			? self::first_attempted_period( $order, (string) $authorization['id'] )
+			: null;
+		if ( null !== $first && $first !== (int) $period ) {
+			if ( ! $order->get_meta( '_p2flux_period_passed' ) ) {
+				$order->update_meta_data( '_p2flux_period_passed', $first );
+				P2Flux_WC_Jobs::needs_attention(
+					$order,
+					sprintf(
+						/* translators: %d: billing period index. */
+						__( 'P2Flux: billing period %d ended before this USDT renewal could be collected on Tron, so nothing was charged and it will not be charged for a later period. Ask the customer to pay it by hand, or cancel it; the next renewal collects the next period.', 'p2flux-for-woocommerce' ),
+						$first
+					)
+				);
+			}
+
+			return self::refused( 'PERIOD_PASSED', 'The billing period of this renewal has ended.' );
+		}
+
+		/*
 		 * The engine's say on WHICH period this order may use. WooCommerce Subscriptions owns its own
 		 * calendar and asks when a renewal is due, so whatever period is current is the right one. A
 		 * native renewal is bound to the period its due date fell in, and a native signup to a short
@@ -741,6 +766,25 @@ class P2Flux_WC_Charger {
 
 		$order->update_meta_data( '_p2flux_charge_attempts', wp_json_encode( array_slice( $items, -10 ) ) );
 		$order->save();
+	}
+
+	/**
+	 * The period this order first tried to collect for an authorization, or null when it never tried.
+	 *
+	 * @param WC_Order $order   Order.
+	 * @param string   $auth_id Authorization.
+	 * @return int|null
+	 */
+	private static function first_attempted_period( $order, $auth_id ) {
+		$stored = $order->get_meta( '_p2flux_charge_attempts' );
+		$items  = is_string( $stored ) && '' !== $stored ? json_decode( $stored, true ) : array();
+		foreach ( is_array( $items ) ? $items : array() as $item ) {
+			if ( is_array( $item ) && strtolower( (string) ( $item['auth_id'] ?? '' ) ) === strtolower( $auth_id ) ) {
+				return (int) $item['period_index'];
+			}
+		}
+
+		return null;
 	}
 
 	/**

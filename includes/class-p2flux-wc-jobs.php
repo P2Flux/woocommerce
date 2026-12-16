@@ -32,6 +32,9 @@ class P2Flux_WC_Jobs {
 	/** When a one-time order is asked about, if its callback never arrived. */
 	const RECOVERY_OFFSETS = array( 900, 3600, 21600, 86400, 172800 );
 
+	/** After the setup's expiry, how long an unreported Tron signup waits before it is cancelled. */
+	const ABANDON_AFTER = 7 * DAY_IN_SECONDS;
+
 	/** How many times a reconciliation may look before a human is asked. */
 	const MAX_RECONCILE = 12;
 
@@ -416,10 +419,46 @@ class P2Flux_WC_Jobs {
 		if ( ! $order->get_meta( '_p2flux_setup_unconfirmed' ) ) {
 			$order->update_meta_data( '_p2flux_setup_unconfirmed', time() );
 			$order->save();
-			self::needs_attention( $order, __( 'P2Flux: this USDT subscription signup expired and P2Flux never reported it. A customer who signed it paid the first period at once, so this order was NOT cancelled. If the customer says they paid, use “Check again” in the P2Flux box, or find the payment in P2Flux; otherwise cancel the order.', 'p2flux-for-woocommerce' ) );
+			self::needs_attention( $order, __( 'P2Flux: this USDT subscription signup expired and P2Flux never reported it. A customer who signed it paid the first period at once, so this order is kept for a week before it is cancelled. If the customer says they paid, use “Check again” in the P2Flux box, or find the payment in P2Flux; otherwise cancel the order.', 'p2flux-for-woocommerce' ) );
 		}
 
 		return true;
+	}
+
+	/**
+	 * A Tron signup still unreported a week after its setup expired, and nothing else for a person on it (review 2
+	 * L4): abandoned. The store cannot read a signed setup itself, so a week is the bound.
+	 *
+	 * @param WC_Order $order Unpaid order.
+	 * @return bool
+	 */
+	public static function abandoned_tron_signup( $order ) {
+		if ( ! self::flag_tron_signup( $order ) || time() < (int) $order->get_meta( '_p2flux_expires_at' ) + self::ABANDON_AFTER ) {
+			return false;
+		}
+		foreach ( array( '_p2flux_orphan_setup', '_p2flux_tron_unsettled', '_p2flux_other_network_unseen', '_p2flux_period_passed' ) as $other ) {
+			if ( $order->get_meta( $other ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Cancel an abandoned Tron signup, saying why on the order. Marked as ours, like every cancellation by this plugin.
+	 *
+	 * @param WC_Order $order  Order.
+	 * @param bool     $status Also set the status (false where WooCommerce cancels it itself).
+	 * @return void
+	 */
+	public static function cancel_tron_signup( $order, $status = true ) {
+		$order->update_meta_data( '_p2flux_auto_cancelled', 1 );
+		$order->add_order_note( __( 'P2Flux: no USDT subscription was reported for this signup a week after it expired, so the order is cancelled. If the customer shows a payment later, find it in P2Flux or on tronscan.org and refund it or restore the order by hand.', 'p2flux-for-woocommerce' ) );
+		$order->save();
+		if ( $status ) {
+			$order->update_status( 'cancelled' );
+		}
 	}
 
 	/**
@@ -522,8 +561,44 @@ class P2Flux_WC_Jobs {
 				'date_created'   => '>' . ( time() - 7 * DAY_IN_SECONDS ),
 				'limit'          => 50,
 				'return'         => 'ids',
+				// Unreported Tron signups have their own pass below: they never take the places of recoverable orders.
+				'meta_query'     => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+					array(
+						'key'     => '_p2flux_setup_unconfirmed',
+						'compare' => 'NOT EXISTS',
+					),
+				),
 			)
 		);
+
+		// Unreported Tron signups: cancelled a week after expiry (the window above would lose them by then).
+		$signups = wc_get_orders(
+			array(
+				'payment_method' => 'p2flux',
+				'status'         => array( 'pending', 'on-hold', 'failed' ),
+				'limit'          => 50,
+				'orderby'        => 'date',
+				'order'          => 'ASC',
+				'return'         => 'ids',
+				'meta_query'     => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+					array(
+						'key'     => '_p2flux_setup_unconfirmed',
+						'compare' => 'EXISTS',
+					),
+				),
+			)
+		);
+		foreach ( $signups as $order_id ) {
+			$order = wc_get_order( $order_id );
+			if ( ! $order ) {
+				continue;
+			}
+			if ( self::abandoned_tron_signup( $order ) ) {
+				self::cancel_tron_signup( $order );
+			} elseif ( ! self::flag_tron_signup( $order ) ) {
+				$orders[] = $order_id; // Reported since (or paid): handled like any other order below.
+			}
+		}
 
 		foreach ( $orders as $order_id ) {
 			$order = wc_get_order( $order_id );

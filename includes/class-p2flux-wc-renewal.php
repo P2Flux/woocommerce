@@ -44,6 +44,8 @@ class P2Flux_WC_Renewal {
 	 */
 	const MAX_FEE_WAIT   = 24;
 	const FEE_WAIT_DELAY = HOUR_IN_SECONDS;
+	/** Seconds before the end of the wait that the last retry must run. */
+	const FEE_WAIT_MARGIN = 120;
 
 	/**
 	 * Tron answers that mean "not now, and nothing the customer can fix": the network fee, a paused relayer.
@@ -110,7 +112,8 @@ class P2Flux_WC_Renewal {
 		}
 
 		if ( $tron && in_array( $status, self::TRON_WAIT_CODES, true ) ) {
-			$left = $wait_until > 0 ? $wait_until - time() : DAY_IN_SECONDS;
+			// The last retry runs at least FEE_WAIT_MARGIN before the deadline (the period's end): cron can be late.
+			$left = ( $wait_until > 0 ? $wait_until - time() : DAY_IN_SECONDS ) - self::FEE_WAIT_MARGIN;
 			if ( $count( 'fee_wait' ) >= self::MAX_FEE_WAIT || $left < 60 ) {
 				return self::outcome(
 					array(

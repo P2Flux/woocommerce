@@ -317,20 +317,32 @@ class P2Flux_WC_Webhook {
 		if ( 0 !== strpos( (string) $capability, 'p2ts' ) ) {
 			return null;
 		}
+		$parts   = explode( '.', (string) $capability );
+		$json    = isset( $parts[2] ) ? base64_decode( strtr( $parts[2], '-_', '+/' ), true ) : false;
+		$payload = is_string( $json ) ? json_decode( $json, true ) : null;
+		$payload = is_array( $payload ) ? $payload : array();
 		if ( null === $salt || '' === (string) $salt ) {
-			$parts   = explode( '.', (string) $capability );
-			$json    = isset( $parts[2] ) ? base64_decode( strtr( $parts[2], '-_', '+/' ), true ) : false;
-			$payload = is_string( $json ) ? json_decode( $json, true ) : null;
-			$salt    = is_array( $payload ) && is_string( $payload['salt'] ?? null ) ? $payload['salt'] : '';
+			$salt = is_string( $payload['salt'] ?? null ) ? $payload['salt'] : '';
 		}
 		$salt = strtolower( (string) $salt );
 		if ( '' === $salt || ( $pending && strtolower( (string) ( $pending['salt'] ?? '' ) ) === $salt ) ) {
 			return null;
 		}
+		$known = null; // The terms this subscription was set up with: its pending setup, else its newest record.
 		foreach ( P2Flux_WC_Auth_History::all( $subscription ) as $record ) {
 			if ( is_array( $record ) && strtolower( (string) ( $record['salt'] ?? '' ) ) === $salt ) {
 				return null;
 			}
+			$known = is_array( $record ) ? $record : $known;
+		}
+		$known = $pending ? $pending : $known;
+		/* Only a setup of THIS store, for these terms, is an older window of this order (review 2 L2): it pays this
+		 * store's Tron address the same amount every same period. Anything else is not ours to report. */
+		$recipient = is_array( $known ) ? P2Flux_WC_Networks::tron_hex( (string) ( $known['recipient'] ?? '' ) ) : '';
+		if ( '' === $recipient || strtolower( (string) ( $payload['recipient'] ?? '' ) ) !== $recipient
+			|| (string) ( $payload['amount'] ?? '' ) !== (string) (int) ( $known['units'] ?? 0 )
+			|| (int) ( $payload['period'] ?? 0 ) !== (int) ( $known['period'] ?? -1 ) ) {
+			return null;
 		}
 
 		return $salt;
@@ -370,8 +382,16 @@ class P2Flux_WC_Webhook {
 		$tx      = P2Flux_WC_Networks::tx_id( P2Flux_WC_Networks::TRON, (string) ( $data['tx_id'] ?? '' ) );
 		$record  = '' !== $auth_id ? P2Flux_WC_Auth_History::get( $subscription, $auth_id ) : null;
 		if ( ! $record ) {
-			// `subscription.created` comes first; until it is stored, ask P2Flux to send this again.
-			return P2Flux_WC_Auth_History::pending( $subscription, true ) ? 503 : 200;
+			/* `subscription.created` comes first; until it is stored, ask P2Flux to send this again - but only while a
+			 * setup of this subscription could still become it (period 0, within a day of the setup's expiry). Anything
+			 * else is answered 2xx and logged, so P2Flux stops retrying an event no record here will ever match. */
+			$pending = P2Flux_WC_Auth_History::pending( $subscription, true );
+			if ( 0 === $period && $pending && time() < (int) ( $pending['expires'] ?? 0 ) + DAY_IN_SECONDS ) {
+				return 503;
+			}
+			P2Flux_WC_Logger::log( 'Tron charge event for an unknown subscription ignored', array( 'period' => $period ) );
+
+			return 200;
 		}
 		if ( $period < 0 || '' === $tx ) {
 			return 200;
