@@ -589,7 +589,20 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		}
 
 		try {
-			$setup = P2Flux_WC_Webhook::create_setup( $client, $terms, $order );
+			try {
+				$setup = P2Flux_WC_Webhook::create_setup( $client, $terms, $order );
+			} catch ( \P2FluxWC\Vendor\P2Flux\P2FluxException $e ) {
+				/* An API with dual subscriptions switched off (DUAL_SUBSCRIPTIONS_OFF; an older one gives no reason): a plain
+				 * USDC (Base) setup instead, as before (owner, P2F-DUAL-SUB-001). Any other refusal stays an error. */
+				if ( '' === $dual_tron || 'INVALID_REQUEST' !== $e->status || ! in_array( $e->raw['reason'] ?? null, array( null, 'DUAL_SUBSCRIPTIONS_OFF' ), true ) ) {
+					throw $e;
+				}
+				// Always logged (like an error): the store takes USDT, but this subscription runs on USDC only.
+				P2Flux_WC_Logger::error( 'this P2Flux API has no subscriptions that take both coins: a USDC (Base) subscription setup instead', array( 'order' => $order->get_id() ) );
+				unset( $terms['tron_recipient'] );
+				$dual_tron = '';
+				$setup     = P2Flux_WC_Webhook::create_setup( $client, $terms, $order );
+			}
 			// The Tron side's own token (the same one the checkout makes from this setup): what P2Flux_WC_Jobs asks about a Tron signup.
 			$twin = '' !== $dual_tron ? $client->tronPost( '/v1/subscriptions/for-base', array( 'setup' => (string) $setup['setup_token'] ) ) : array();
 			if ( '' !== $dual_tron && 0 !== strpos( (string) ( $twin['setup_token'] ?? '' ), 'p2tsetup' ) ) {

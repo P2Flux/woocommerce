@@ -14,6 +14,9 @@
 - A dual signup is never replaced by a fresh setup while it may still be paid: the pay page re-offers the same
   setup, and after it expires a new one is made only when P2Flux says its Tron side was not paid. Single-network
   stores behave exactly as before. Vendored sdk-php `feat/dual-sub` 88b36cb (UNRELEASED, dev pin).
+- A P2Flux API with dual subscriptions switched off (`DUAL_SUBSCRIPTIONS_OFF`, or an older API that refuses the
+  field without a reason) gets the same subscription as a plain USDC on Base setup, and the log says so. Any other
+  refusal stays an error.
 
 ## 1.5.1 - 2026-12-18
 

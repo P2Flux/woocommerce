@@ -1561,6 +1561,36 @@ $refused = $prep->invoke( $gw, $rorder, '1' );
 $made    = p2flux_test_calls( '/v1/subscriptions' );
 check( 'dual: the API refuses the Tron side: its error is shown, and no request without tron_recipient (no Base-only fallback)', is_wp_error( $refused ) && 'p2flux_tron_side' === $refused->get_error_code() && $made
 	&& count( $made ) === count( array_filter( $made, static function ( $c ) { return TRON_WALLET === ( $c['payload']['tron_recipient'] ?? '' ); } ) ) && null === P2Flux_WC_Auth_History::pending( $rsub ) );
+// Dual subscriptions switched off on the API (or an older API that names no reason): a plain Base setup instead.
+foreach ( array( 'DUAL_SUBSCRIPTIONS_OFF' => 2011, 'no reason' => 2012 ) as $why => $oid ) {
+	list( $osub2, $oorder2 ) = $dual_signup( $oid );
+	p2flux_test_respond( '/v1/subscriptions', static function ( $payload ) use ( $why ) {
+		if ( isset( $payload['tron_recipient'] ) ) {
+			return array( 400, array( 'error' => 'INVALID_REQUEST' ) + ( 'no reason' === $why ? array() : array( 'reason' => $why ) ) );
+		}
+
+		return array( 200, array( 'setup_token' => 'p2setup3.base-fallback', 'salt' => '5', 'amount' => $payload['amount'], 'expires_at' => time() + 1500, 'checkout_valid_until' => time() + 900 ) );
+	} );
+	p2flux_test_reset_calls();
+	$fell = $prep->invoke( $gw, $oorder2, '1' );
+	$made = p2flux_test_calls( '/v1/subscriptions' );
+	$fpend = P2Flux_WC_Auth_History::pending( $osub2 );
+	// The transport's own merchant_ref resend (an API older than merchant_ref) comes in between; the last is the Base one.
+	$last = end( $made )['payload'];
+	check( "dual off ($why): retried without tron_recipient, the same terms otherwise", is_array( $fell ) && 'p2setup3.base-fallback' === $fell['setup_token']
+		&& TRON_WALLET === ( $made[0]['payload']['tron_recipient'] ?? '' ) && 1 === count( array_filter( $made, static function ( $c ) { return ! isset( $c['payload']['tron_recipient'] ); } ) )
+		&& array_diff_key( $made[0]['payload'], array( 'tron_recipient' => 1 ) ) == $last );
+	check( "dual off ($why): a Base setup, no Tron side asked, no dual marks", 0 === count( p2flux_test_calls( '/tron/v1/subscriptions/for-base' ) ) && 'base' === P2Flux_WC_Networks::of_record( $fpend )
+		&& ! P2Flux_WC_Networks::is_dual( $fpend ) && BASE_WALLET === $fpend['recipient'] && '' === (string) $oorder2->get_meta( P2Flux_WC_Networks::DUAL_META ) && '' === (string) $oorder2->get_meta( '_p2flux_network' ) && BASE_WALLET === $osub2->get_meta( '_p2flux_recipient' ) );
+}
+list( $lsub2, $lorder2 ) = $dual_signup( 2013 );
+p2flux_test_respond( '/v1/subscriptions', array( 'error' => 'INVALID_REQUEST', 'reason' => 'SETUP_LOCKED_TO_OTHER_NETWORK' ), 400 );
+p2flux_test_reset_calls();
+$locked = $prep->invoke( $gw, $lorder2, '1' );
+$made   = p2flux_test_calls( '/v1/subscriptions' );
+check( 'dual: another INVALID_REQUEST reason (SETUP_LOCKED_TO_OTHER_NETWORK) is an error, never a Base fallback', is_wp_error( $locked ) && $made
+	&& count( $made ) === count( array_filter( $made, static function ( $c ) { return TRON_WALLET === ( $c['payload']['tron_recipient'] ?? '' ); } ) ) && null === P2Flux_WC_Auth_History::pending( $lsub2 ) );
+
 $GLOBALS['home'] = 'http://localhost/';
 list( $lsub, $lorder ) = $dual_signup( 2008 );
 p2flux_test_reset_calls();
