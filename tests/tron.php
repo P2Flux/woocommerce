@@ -387,12 +387,13 @@ check( 'under 1 USDC the Base order carries no Tron wallet (the checkout would n
 $picked = new_order( 832 );
 $_POST  = array( 'p2flux_network' => 'tron' );
 $tctx   = P2Flux_WC_Networks::one_time_context( $picked, $both, TRON_PRICE, '1', 'test' );
-check( 'the customer picked USDT: a Tron intent', 'tron' === ( $tctx['network'] ?? '' ) && TRON_WALLET === $tctx['recipient'] && ! isset( $tctx['tron_recipient'] ) );
+check( 'a posted USDT pick is ignored for a one-time order: the Base order that also takes USDT', ! isset( $tctx['network'] ) && BASE_WALLET === $tctx['recipient'] && TRON_WALLET === $tctx['tron_recipient'] );
 $_POST = array( 'p2flux_network' => 'solana' );
 check( 'an unknown pick falls back to Base', ! isset( P2Flux_WC_Networks::one_time_context( $picked, $both, TRON_PRICE, '1', 'test' )['network'] ) );
 $_POST = array();
 $picked->update_meta_data( P2Flux_WC_Networks::CHOICE_META, 'tron' );
-check( 'the pick kept on the order holds on the pay page', 'tron' === ( P2Flux_WC_Networks::one_time_context( $picked, $both, TRON_PRICE, '1', 'test' )['network'] ?? '' ) );
+check( 'a pick kept on the order is ignored too (one-time: the wallet decides)', ! isset( P2Flux_WC_Networks::one_time_context( $picked, $both, TRON_PRICE, '1', 'test' )['network'] ) );
+check( 'a subscription signup still takes the pick kept on the order', P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::for_order( $picked, $both ) );
 check( 'a pick of a network the store does not take is ignored', ! isset( P2Flux_WC_Networks::one_time_context( $picked, $v14, TRON_PRICE, '1', 'test' )['network'] ) );
 
 // The customer paid the Base order on Tron: the Base API reports the Tron leg.

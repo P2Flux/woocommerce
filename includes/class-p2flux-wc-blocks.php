@@ -140,8 +140,9 @@ final class P2Flux_WC_Blocks extends AbstractPaymentMethodType {
 			// currency that cannot be fixed for a year) are cart-shaped, not gateway-shaped.
 			'recurring'   => $gateway ? ( true === $gateway->subscription_cart_supported() ) : false,
 			'testMode'    => P2Flux_WC_Client::TEST === P2Flux_WC_Client::current_environment(),
-			// The networks offered, for the picker (shown only when there are two).
+			// The networks offered, for the picker (shown only when there are two, for a subscription).
 			'networks'    => $gateway ? self::network_choices( $gateway ) : array(),
+			'coinChoice'  => $gateway ? $gateway->subscription_checkout() : false,
 		);
 	}
 

@@ -94,8 +94,16 @@ class WC_Payment_Gateway {
 }
 
 $GLOBALS['p2flux_wc_gateway'] = null;
+/** WooCommerce Subscriptions' cart check: whether the cart holds a subscription. */
+class WC_Subscriptions_Cart {
+	public static $contains = false;
+	public static function cart_contains_subscription() {
+		return self::$contains;
+	}
+}
 function WC() {
 	return new class() {
+		public $cart = null;
 		public function payment_gateways() {
 			return new class() {
 				public function payment_gateways() {
@@ -134,9 +142,12 @@ check( 'and no picker', ! $base->has_fields && false === strpos( fields( $base )
 $tron = gateway( array( 'networks' => 'tron', 'tron_recipient' => TRON_WALLET ) );
 check( 'a Tron-only store: no picker either', ! $tron->has_fields && false === strpos( fields( $tron ), 'p2flux_network' ) );
 $both = gateway( array( 'networks' => 'both', 'recipient' => BASE_WALLET, 'tron_recipient' => TRON_WALLET ) );
+check( 'a store taking both, a one-time cart: no coin choice (the wallet decides in the P2Flux checkout)', '<p>' . DESCRIPTION . "</p>\n" === fields( $both ) );
+WC_Subscriptions_Cart::$contains = true;
 $out  = fields( $both );
-check( 'a store taking both: the same description first, then the picker', 0 === strpos( $out, '<p>' . DESCRIPTION . "</p>\n" ) && $both->has_fields );
+check( 'a store taking both, a subscription cart: the same description first, then the picker', 0 === strpos( $out, '<p>' . DESCRIPTION . "</p>\n" ) && $both->has_fields );
 check( 'the picker offers both, USDC on Base chosen', 2 === substr_count( $out, 'name="p2flux_network"' ) && false !== strpos( $out, 'value="base"  checked=\'checked\'' ) && false !== strpos( $out, 'USDT on Tron' ) );
+WC_Subscriptions_Cart::$contains = false;
 $half = gateway( array( 'networks' => 'both', 'recipient' => BASE_WALLET, 'tron_recipient' => 'TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU8' ) );
 check( 'both chosen but the Tron wallet is invalid: no picker', ! $half->has_fields );
 

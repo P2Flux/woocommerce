@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- A store that takes both networks no longer shows a coin choice for a one-time purchase: the order is one Base
+  order that also takes USDT (from 1 USDC), and the wallet in the P2Flux checkout decides. A posted or stored pick
+  is ignored for one-time orders. The network picker stays for a subscription (it runs on one network).
+
 ## 1.5.0 - 2026-12-18
 
 ### Added

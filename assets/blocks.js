@@ -49,7 +49,8 @@
 	 * it against the networks the store takes and falls back to Base, whose checkout can still offer USDT.
 	 */
 	function NetworkPicker( props ) {
-		var choices = settings.networks || [];
+		// A one-time purchase has no coin choice: the wallet in the P2Flux checkout decides.
+		var choices = settings.coinChoice ? settings.networks || [] : [];
 		var useState = window.wp.element.useState;
 		var useEffect = window.wp.element.useEffect;
 		var state = useState( choices.length ? choices[ 0 ].value : '' );

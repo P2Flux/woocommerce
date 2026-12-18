@@ -227,14 +227,16 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 	}
 
 	/**
-	 * The network picker at checkout, shown only when the store takes both networks.
+	 * The network picker at checkout, shown only when the store takes both networks and a subscription
+	 * is bought (it runs on one network). A one-time purchase has no coin choice: the wallet in the
+	 * P2Flux checkout decides (owner, 18 Dec 2026).
 	 *
 	 * @return void
 	 */
 	public function payment_fields() {
 		// The description exactly as WooCommerce prints it (and 1.4.0 did); the picker only below it.
 		parent::payment_fields();
-		if ( ! $this->has_fields ) {
+		if ( ! $this->has_fields || ! $this->subscription_checkout() ) {
 			return;
 		}
 		?>
@@ -762,6 +764,21 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 	private function is_subscription_order( $order ) {
 		// A renewal order paid by hand is an ordinary one-time payment; only the parent is a signup.
 		return null !== P2Flux_WC_Subscriptions::for_order( $order, true );
+	}
+
+	/**
+	 * Is this checkout a subscription signup: the cart, or on the pay page the order being paid.
+	 *
+	 * @return bool
+	 */
+	public function subscription_checkout() {
+		if ( function_exists( 'is_checkout_pay_page' ) && is_checkout_pay_page() ) {
+			$order = wc_get_order( absint( get_query_var( 'order-pay' ) ) );
+
+			return $order ? $this->is_subscription_order( $order ) : false;
+		}
+
+		return self::cart_has_subscription();
 	}
 
 	/**

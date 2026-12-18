@@ -313,7 +313,7 @@ class P2Flux_WC_Networks {
 	}
 
 	/**
-	 * The network a new payment for this order uses, decided once and kept on the order.
+	 * The network of a subscription signup for this order (one-time: one_time_context()), kept on the order.
 	 *
 	 * One enabled network: that one. Both: the customer's pick at checkout, else the one stored on the
 	 * order, else Base (whose hosted checkout then still offers Tron - the fallback picker).
@@ -352,7 +352,10 @@ class P2Flux_WC_Networks {
 	 * @return array<string,mixed>|WP_Error
 	 */
 	public static function one_time_context( $order, array $settings, $units, $rate, $environment ) {
-		$network = self::for_order( $order, $settings );
+		// No coin choice for a one-time payment (owner, 18 Dec 2026): both networks = the Base order that
+		// also takes USDT, and the wallet in the P2Flux checkout decides. A pick (an older page) is ignored.
+		$enabled = self::enabled( $settings );
+		$network = 1 === count( $enabled ) ? $enabled[0] : ( $enabled ? self::BASE : '' );
 		if ( '' === $network ) {
 			return new WP_Error( 'p2flux_wallet', __( 'This store has no payout wallet set up for P2Flux.', 'p2flux-for-woocommerce' ) );
 		}
