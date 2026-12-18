@@ -305,7 +305,9 @@ class P2Flux_WC_Checkout_Page {
 		return self::base_config( $order ) + array(
 			'mode'  => 'subscribe',
 			'token' => $pending['setup_token'],
-		) + ( $tron ? self::tron_subscription_fees( $pending ) : array() );
+		) + ( $tron ? self::tron_subscription_fees( $pending ) : array() )
+			// A dual setup (P2F-DUAL-SUB-001) is never swapped for a fresh one from the page: a Tron signup may be paid.
+			+ ( P2Flux_WC_Networks::is_dual( $pending ) ? array( 'dual' => true ) : array() );
 	}
 
 	/**

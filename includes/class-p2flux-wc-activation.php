@@ -48,7 +48,7 @@ class P2Flux_WC_Activation {
 					 * only while the setup is open, and the salt below still binds it to this setup. Paid at signing,
 					 * so it is never dropped for being late (review H2/M1). Only a Tron setup record qualifies. */
 					$late    = P2Flux_WC_Auth_History::pending( $fresh, true );
-					$pending = $late && P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $late ) ? $late : null;
+					$pending = $late && ( P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $late ) || P2Flux_WC_Networks::is_dual( $late ) ) ? $late : null;
 				}
 
 				/*
@@ -70,6 +70,20 @@ class P2Flux_WC_Activation {
 				$client = P2Flux_WC_Client::for_environment( $pending['environment'] );
 
 				$tron = P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $pending );
+				/* P2F-DUAL-SUB-001: the Tron signup of a dual setup. Its terms are this setup's, paid to the Tron wallet, under
+				 * the salt the API derives from this setup's own - checked below exactly as a Tron setup's. The network is
+				 * the signup's (this capability), never the order's; period 0 was paid when signing, as on Tron. */
+				$dual_tron = P2Flux_WC_Networks::is_dual( $pending ) && 0 === strpos( (string) $capability, 'p2ts' );
+				if ( $dual_tron ) {
+					$pending = array(
+						'network'          => P2Flux_WC_Networks::TRON,
+						'recipient'        => (string) $pending['tron_recipient'],
+						'salt'             => P2Flux_WC_Networks::dual_tron_salt( (string) $pending['salt'] ),
+						'allowance'        => 'tron',
+						'contract_version' => 1,
+					) + $pending;
+					$tron    = true;
+				}
 				// A capability of the other network is not this setup's, whatever it says.
 				if ( $tron !== ( 0 === strpos( (string) $capability, 'p2ts' ) ) ) {
 					return new WP_Error( 'SETUP_MISMATCH' );
@@ -129,6 +143,17 @@ class P2Flux_WC_Activation {
 				// What renewals are checked against from now on.
 				$fresh->update_meta_data( '_p2flux_units', (int) $terms['amount_units'] );
 				$fresh->update_meta_data( '_p2flux_period', (int) $terms['period'] );
+				if ( $dual_tron ) {
+					// From here this is a Tron subscription, renewed on Tron; the order was paid on Tron when signing.
+					foreach ( array( $fresh, $order ) as $item ) {
+						$item->update_meta_data( P2Flux_WC_Networks::PAID_META, P2Flux_WC_Networks::TRON );
+						$item->update_meta_data( '_p2flux_recipient', $record['recipient'] );
+					}
+				}
+				if ( $order->get_meta( P2Flux_WC_Networks::DUAL_META ) ) {
+					$order->delete_meta_data( P2Flux_WC_Networks::DUAL_META ); // Its network is known now.
+					$order->save();
+				}
 				$fresh->save();
 
 				P2Flux_WC_Collection::set( $fresh, P2Flux_WC_Collection::NORMAL, array( 'renewal_order_id' => $order->get_id() ) );

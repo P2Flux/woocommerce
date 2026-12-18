@@ -391,9 +391,11 @@ check( 'a posted USDT pick is ignored for a one-time order: the Base order that 
 $_POST = array( 'p2flux_network' => 'solana' );
 check( 'an unknown pick falls back to Base', ! isset( P2Flux_WC_Networks::one_time_context( $picked, $both, TRON_PRICE, '1', 'test' )['network'] ) );
 $_POST = array();
-$picked->update_meta_data( P2Flux_WC_Networks::CHOICE_META, 'tron' );
+$picked->update_meta_data( '_p2flux_network_choice', 'tron' ); // What 1.5.x kept on the order.
 check( 'a pick kept on the order is ignored too (one-time: the wallet decides)', ! isset( P2Flux_WC_Networks::one_time_context( $picked, $both, TRON_PRICE, '1', 'test' )['network'] ) );
-check( 'a subscription signup still takes the pick kept on the order', P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::for_order( $picked, $both ) );
+$_POST = array( 'p2flux_network' => 'tron' );
+check( 'a subscription signup ignores any pick too: one dual Base setup (P2F-DUAL-SUB-001)', P2Flux_WC_Networks::BASE === P2Flux_WC_Networks::for_order( $picked, $both ) );
+$_POST = array();
 check( 'a pick of a network the store does not take is ignored', ! isset( P2Flux_WC_Networks::one_time_context( $picked, $v14, TRON_PRICE, '1', 'test' )['network'] ) );
 
 // The customer paid the Base order on Tron: the Base API reports the Tron leg.
@@ -1439,6 +1441,147 @@ $second = ajax( 'setup', array( 'order_id' => 2100, 'order_key' => 'wc_order_key
 check( 'H (review M1): wc-ajax=p2flux_setup: the first call makes a setup, the next within 10 s answers the same one',
 	true === $first['success'] && 'p2u1.first-2100' !== $first['data']['token'] && $first['data'] === $second['data'] && 1 === count( p2flux_test_calls( '/v1/subscriptions' ) ) );
 check( 'H (review M1): a wrong order key is refused', false === ajax( 'setup', array( 'order_id' => 2100, 'order_key' => 'nope' ) )['success'] );
+
+// =================================================================================================
+echo "\nP2F-DUAL-SUB-001: a store taking both - ONE subscribe, one dual setup, the network from the signup event\n";
+
+$both = settings( array( 'networks' => 'both', 'tron_recipient' => TRON_WALLET ) );
+$gw   = new P2Flux_WC_Gateway();
+$prep = new ReflectionMethod( 'P2Flux_WC_Gateway', 'prepare_subscription' );
+$dual_signup = static function ( $id ) {
+	$sub    = p2flux_test_register_subscription( new P2Flux_Test_Subscription( $id - 1000, 'pending' ) );
+	$parent = p2flux_test_register_order( new P2Flux_Suite_Order( $id, 'pending' ) );
+	$sub->related        = array( $id );
+	$sub->billing_period = 'month';
+	$sub->update_meta_data( '_p2flux_env', 'test' );
+
+	return array( $sub, $parent );
+};
+$BSALT = '987654321987654321';
+$GLOBALS['p2flux_test_periods'] = array();
+p2flux_test_respond( '/v1/subscriptions', static function ( $payload ) use ( $BSALT ) {
+	return array( 200, array( 'setup_token' => 'p2setup3.dual-' . count( p2flux_test_calls( '/v1/subscriptions' ) ), 'salt' => $BSALT, 'amount' => $payload['amount'], 'expires_at' => time() + 1500, 'checkout_valid_until' => time() + 900, 'tron_recipient' => $payload['tron_recipient'] ?? null ) );
+} );
+p2flux_test_respond( '/tron/v1/subscriptions/for-base', array( 'setup_token' => 'p2tsetup1.twin', 'network_lock' => null ) );
+
+list( $dsub, $dorder ) = $dual_signup( 2001 );
+p2flux_test_reset_calls();
+$setup = $prep->invoke( $gw, $dorder, '1' );
+$made  = p2flux_test_calls( '/v1/subscriptions' );
+check( 'dual: ONE Base setup that also names the Tron wallet, with the webhook', 1 === count( $made ) && TRON_WALLET === ( $made[0]['payload']['tron_recipient'] ?? '' ) && BASE_WALLET === $made[0]['payload']['recipient']
+	&& '12.990000' === $made[0]['payload']['amount'] && P2Flux_WC_Gateway::billing_period( $dsub ) === $made[0]['payload']['period'] && 0 === strpos( (string) ( $made[0]['payload']['notify_url'] ?? '' ), 'https://shop.example/' ) );
+check( 'dual: no Tron setup of its own is made (the checkout routes the buyer)', 0 === count( p2flux_test_calls( '/tron/v1/subscriptions' ) ) && 1 === count( p2flux_test_calls( '/tron/v1/subscriptions/for-base' ) ) );
+$pend = P2Flux_WC_Auth_History::pending( $dsub );
+check( 'dual: the pending setup is a Base one that also takes Tron, with its Tron side\'s token', P2Flux_WC_Networks::is_dual( $pend ) && TRON_WALLET === $pend['tron_recipient'] && 'p2tsetup1.twin' === $pend['tron_setup_token'] && BASE_WALLET === $pend['recipient'] );
+check( 'dual: the order does not claim a network yet', '' === (string) $dorder->get_meta( '_p2flux_network' ) && '1' === $dorder->get_meta( P2Flux_WC_Networks::DUAL_META ) );
+check( 'dual: an unpaid dual signup is not auto-cancelled (a Tron signup is paid when signing)', P2Flux_WC_Lifecycle::tron_possible( $dorder ) );
+
+p2flux_test_reset_calls();
+$again = $prep->invoke( $gw, $dorder, '1' );
+check( 'dual: a repeated signup for the same order reuses the same setup, nothing asked', $setup['setup_token'] === $again['setup_token'] && 0 === count( p2flux_test_calls() ) );
+p2flux_test_reset_calls();
+$retry = $gw->fresh_setup( $dorder );
+check( 'dual: the pay page\'s "start again" keeps the open dual setup (never a fresh one while it may be paid)', is_array( $retry ) && $setup['setup_token'] === $retry['token'] && 0 === count( p2flux_test_calls( '/v1/subscriptions' ) ) );
+check( 'dual: base_retry treats it like Tron', 'keep' === P2Flux_WC_Jobs::base_retry( $dorder, $dsub ) );
+
+// The buyer subscribed with TronLink: the Tron event's capability carries the salt derived from the Base salt.
+$DPERIOD = P2Flux_WC_Gateway::billing_period( $dsub );
+$DAUTH = '0x' . str_repeat( 'dd', 32 );
+$dterms = array( 'v' => 1, 'chain' => 3448148188, 'recipient' => '0x41aa', 'amount' => '12990000', 'period' => $DPERIOD, 'start' => time() - 60, 'end' => 0,
+	'salt' => P2Flux_WC_Networks::dual_tron_salt( $BSALT ), 'max_gas' => '5000000', 'payer' => '0x41bb' );
+$dstatus = array( 'network' => 'tron', 'subscription_id' => $DAUTH, 'payer' => 'TPayer', 'recipient' => TRON_WALLET, 'amount' => '12.99', 'period' => $DPERIOD, 'revoked' => false, 'ended' => false,
+	'current_period' => 0, 'last_charged_period' => 0, 'next_charge_at' => time() + $DPERIOD );
+check( 'dual: the derived salt is the API\'s (keccak of the Base salt)', \P2FluxWC\Vendor\P2Flux\Keccak::hash256( 'p2flux.dual-sub.tron:' . $BSALT ) === $dterms['salt'] && 66 === strlen( $dterms['salt'] ) );
+p2flux_test_respond( '/tron/v1/subscriptions/status', $dstatus );
+p2flux_test_reset_calls();
+$code = P2Flux_WC_Webhook::route( $dsub, $dorder, array( 'type' => 'subscription.created', 'data' => array( 'network' => 'tron', 'subscription' => tron_capability( $dterms ), 'subscription_id' => $DAUTH, 'setup_salt' => $BSALT ) ), P2Flux_WC_Client::for_environment( 'test' ) );
+$drec = P2Flux_WC_Auth_History::active( $dsub );
+check( 'dual: the Tron signup is stored as a Tron authorization (network from the event, never the order)', 200 === $code && $drec && 'tron' === $drec['network'] && TRON_WALLET === $drec['recipient'] && $dterms['salt'] === $drec['salt'] && 5000000 === $drec['max_fee_units'] && 1 === (int) $drec['contract_version'] );
+check( 'dual: subscription and order now say Tron and the Tron wallet', 'tron' === $dsub->get_meta( '_p2flux_network' ) && 'tron' === $dorder->get_meta( '_p2flux_network' ) && TRON_WALLET === $dsub->get_meta( '_p2flux_recipient' ) && '' === (string) $dorder->get_meta( P2Flux_WC_Networks::DUAL_META ) );
+check( 'dual: Tron period 0 (paid at signup) is settled from the chain, never charged', $dorder->is_paid() && 0 === count( p2flux_test_calls( '/tron/v1/charges' ) ) && 0 === count( p2flux_test_calls( '/v1/charges' ) ) );
+$twice = P2Flux_WC_Charger::collect( 1001, 2001 );
+check( 'dual: asking again charges nothing', 'refused' === $twice['status'] && 0 === count( p2flux_test_calls( '/tron/v1/charges' ) ) );
+
+// Authorization alone never pays: a Tron signup whose period 0 the chain does not show yet leaves the order unpaid.
+list( $usub, $uorder ) = $dual_signup( 2002 );
+$prep->invoke( $gw, $uorder, '1' );
+p2flux_test_respond( '/tron/v1/subscriptions/status', array( 'subscription_id' => '0x' . str_repeat( 'de', 32 ), 'last_charged_period' => null, 'current_period' => 0 ) + $dstatus );
+P2Flux_WC_Webhook::route( $usub, $uorder, array( 'type' => 'subscription.created', 'data' => array( 'network' => 'tron', 'subscription' => tron_capability( $dterms ), 'subscription_id' => '0x' . str_repeat( 'de', 32 ) ) ), P2Flux_WC_Client::for_environment( 'test' ) );
+check( 'dual: stored but not paid on the authorization alone', null !== P2Flux_WC_Auth_History::active( $usub ) && ! $uorder->is_paid() );
+
+// A Tron capability not derived from this order's Base salt is not this order's.
+list( $fsub, $forder ) = $dual_signup( 2003 );
+$prep->invoke( $gw, $forder, '1' );
+p2flux_test_respond( '/tron/v1/subscriptions/status', $dstatus );
+$forged = P2Flux_WC_Activation::store( $fsub, $forder, tron_capability( array( 'salt' => '0x' . str_repeat( '22', 32 ) ) + $dterms ) );
+check( 'dual: a Tron capability with another salt is refused (SETUP_MISMATCH)', is_wp_error( $forged ) && 'SETUP_MISMATCH' === $forged->get_error_code() && null === P2Flux_WC_Auth_History::active( $fsub ) );
+
+// An older dual window of this order signed on Tron (paid) after a newer setup replaced it: never dropped silently.
+list( $osub, $oorder ) = $dual_signup( 2010 );
+$prep->invoke( $gw, $oorder, '1' );
+$code = P2Flux_WC_Webhook::route( $osub, $oorder, array( 'type' => 'subscription.created', 'data' => array( 'network' => 'tron', 'subscription' => tron_capability( array( 'salt' => P2Flux_WC_Networks::dual_tron_salt( '111' ), 'recipient' => P2Flux_WC_Networks::tron_hex( TRON_WALLET ) ) + $dterms ), 'subscription_id' => '0x' . str_repeat( 'ee', 32 ) ) ), P2Flux_WC_Client::for_environment( 'test' ) );
+check( 'dual: a replaced dual window\'s Tron signup is not stored and goes to a person', 200 === $code && null === P2Flux_WC_Auth_History::active( $osub ) && $oorder->get_meta( '_p2flux_needs_attention' ) );
+
+// Signed on Base: exactly the Base flow (the store charges period 0 itself).
+list( $bsub2, $border2 ) = $dual_signup( 2004 );
+$prep->invoke( $gw, $border2, '1' );
+p2flux_test_respond( '/v1/subscriptions/status', array( 'subscription_id' => '0x' . str_repeat( 'b4', 32 ), 'terms' => array( 'recipient' => BASE_WALLET, 'amount_units' => '12990000', 'period' => $DPERIOD, 'start' => time(), 'end' => 0, 'salt' => $BSALT ) ) );
+$based = P2Flux_WC_Activation::store( $bsub2, $border2, 'p2s2.dual-on-base' );
+$brec  = P2Flux_WC_Auth_History::active( $bsub2 );
+check( 'dual: a Base signup is a plain Base authorization', true === $based && $brec && 'base' === P2Flux_WC_Networks::of_record( $brec ) && BASE_WALLET === $brec['recipient'] && '' === (string) $border2->get_meta( '_p2flux_network' ) && '' === (string) $border2->get_meta( P2Flux_WC_Networks::DUAL_META ) );
+
+// The dual setup expired unsigned-or-unknown: a new one only when P2Flux can say its Tron side was not paid.
+list( $esub, $eorder ) = $dual_signup( 2005 );
+P2Flux_WC_Auth_History::set_pending( $esub, array( 'purpose' => 'initial', 'setup_token' => 'p2setup3.old', 'salt' => $BSALT, 'expires' => time() - 60, 'reuse_until' => time() - 600, 'units' => 12990000,
+	'period' => $DPERIOD, 'recipient' => BASE_WALLET, 'environment' => 'test', 'order_id' => 2005, 'allowance' => 'unlimited', 'tron_recipient' => TRON_WALLET, 'tron_setup_token' => 'p2tsetup1.old-twin' ) );
+p2flux_test_respond( '/tron/v1/subscriptions/by-setup', array( 'error' => 'INVALID_SETUP_TOKEN' ), 400 );
+p2flux_test_reset_calls();
+$blocked = $prep->invoke( $gw, $eorder, '1' );
+check( 'dual: P2Flux cannot say (by-setup refuses): no new setup - not knowing is not unpaid', is_wp_error( $blocked ) && 0 === count( p2flux_test_calls( '/v1/subscriptions' ) )
+	&& 'p2tsetup1.old-twin' === ( p2flux_test_calls( '/tron/v1/subscriptions/by-setup' )[0]['payload']['setup'] ?? '' ) );
+p2flux_test_respond( '/tron/v1/subscriptions/by-setup', array( 'subscribed' => true, 'subscription_id' => $DAUTH, 'state' => 'active' ) );
+$paid = $prep->invoke( $gw, $eorder, '1' );
+check( 'dual: its Tron side is paid: never a second setup', is_wp_error( $paid ) && 'p2flux_already_subscribed' === $paid->get_error_code() );
+p2flux_test_respond( '/tron/v1/subscriptions/by-setup', array( 'subscribed' => false, 'state' => 'unknown' ) );
+p2flux_test_reset_calls();
+$new = $prep->invoke( $gw, $eorder, '1' );
+check( 'dual: unpaid on Tron: a new dual setup', is_array( $new ) && 1 === count( p2flux_test_calls( '/v1/subscriptions' ) ) && 'p2setup3.old' !== $new['setup_token'] );
+
+// Terms the Tron side refuses: an error, never a silent Base-only setup.
+list( $tsub2, $torder2 ) = $dual_signup( 2006 );
+$tsub2->total  = '0.50';
+$torder2->total = '0.50';
+p2flux_test_reset_calls();
+$tiny = $prep->invoke( $gw, $torder2, '1' );
+check( 'dual: under 1 USDT per period: refused with a sentence, nothing asked, no Base-only fallback', is_wp_error( $tiny ) && 'p2flux_tron_side' === $tiny->get_error_code() && 0 === count( p2flux_test_calls() ) );
+list( $rsub, $rorder ) = $dual_signup( 2007 );
+p2flux_test_respond( '/v1/subscriptions', array( 'error' => 'INVALID_REQUEST', 'reason' => 'TRON_SIDE_REFUSED' ), 400 );
+p2flux_test_reset_calls();
+$refused = $prep->invoke( $gw, $rorder, '1' );
+$made    = p2flux_test_calls( '/v1/subscriptions' );
+check( 'dual: the API refuses the Tron side: its error is shown, and no request without tron_recipient (no Base-only fallback)', is_wp_error( $refused ) && 'p2flux_tron_side' === $refused->get_error_code() && $made
+	&& count( $made ) === count( array_filter( $made, static function ( $c ) { return TRON_WALLET === ( $c['payload']['tron_recipient'] ?? '' ); } ) ) && null === P2Flux_WC_Auth_History::pending( $rsub ) );
+$GLOBALS['home'] = 'http://localhost/';
+list( $lsub, $lorder ) = $dual_signup( 2008 );
+p2flux_test_reset_calls();
+$local = $prep->invoke( $gw, $lorder, '1' );
+check( 'dual: a store P2Flux cannot reach gets no dual setup (Tron signups arrive only by webhook)', is_wp_error( $local ) && 0 === count( p2flux_test_calls() ) );
+$GLOBALS['home'] = 'https://shop.example/';
+
+// Single-network stores: exactly as before.
+settings();
+$gw = new P2Flux_WC_Gateway();
+list( $ssub, $sorder ) = $dual_signup( 2009 );
+p2flux_test_respond( '/v1/subscriptions', array( 'setup_token' => 'p2setup2.single', 'salt' => '7', 'amount' => '12.99', 'expires_at' => time() + 1500, 'checkout_valid_until' => time() + 900 ) );
+p2flux_test_reset_calls();
+$single = $prep->invoke( $gw, $sorder, '1' );
+$made   = p2flux_test_calls( '/v1/subscriptions' );
+check( 'single coin (Base): no tron_recipient, no Tron call, no dual marks', 1 === count( $made ) && ! isset( $made[0]['payload']['tron_recipient'] ) && 0 === count( p2flux_test_calls( '/tron/v1/subscriptions/for-base' ) )
+	&& ! P2Flux_WC_Networks::is_dual( P2Flux_WC_Auth_History::pending( $ssub ) ) && '' === (string) $sorder->get_meta( P2Flux_WC_Networks::DUAL_META ) );
+check( 'single coin (Base): the pay page may still offer a fresh setup', 'fresh' === P2Flux_WC_Jobs::base_retry( $sorder, $ssub ) );
+check( 'single coin (Tron): a Tron setup as before', P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::for_order( $sorder, settings( array( 'networks' => 'tron', 'tron_recipient' => TRON_WALLET, 'recipient' => '' ) ) )
+	&& '' === P2Flux_WC_Networks::dual_tron_recipient( get_option( 'woocommerce_p2flux_settings' ) ) );
+settings();
 
 // =================================================================================================
 echo "\nBase-only stores keep their 1.4.0 strings (translations)\n";

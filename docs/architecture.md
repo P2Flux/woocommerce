@@ -373,8 +373,10 @@ The same plugin takes USDT on Tron next to USDC on Base. `P2Flux_WC_Networks` ho
   exactly the same requests (tests/tron.php proves it against 1.4.0-shaped options and meta).
 - **Base58 is case-sensitive.** Tron addresses are compared and stored as typed; only 0x addresses are
   lowercased (`normalize()`, `same_address()`).
-- **One order, paid once.** A store that takes both gets a picker at checkout; with no pick, the order is a Base
-  intent with `tron_recipient`, and the API decides which payment counts. Any other payment comes back
+- **One order, paid once.** A store that takes both shows no coin choice: a one-time order is a Base
+  intent with `tron_recipient`, and the API decides which payment counts. A subscription signup is one dual Base
+  setup with `tron_recipient` (P2F-DUAL-SUB-001): the first network that takes a signature holds it, and the
+  `subscription.created` event says which (a Tron capability's salt is derived from the Base salt). Any other payment comes back
   `PAYMENT_ALREADY_PROCESSED` / `PAID_ON_OTHER_NETWORK` and is flagged on the order for a refund, never applied.
 - **The Tron checkout window is silent.** It posts nothing to the pay page, so the page polls the store's
   `check` endpoint for Tron and dual orders, and Tron subscriptions reach the store only through the

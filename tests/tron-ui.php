@@ -145,11 +145,12 @@ $both = gateway( array( 'networks' => 'both', 'recipient' => BASE_WALLET, 'tron_
 check( 'a store taking both, a one-time cart: no coin choice (the wallet decides in the P2Flux checkout)', '<p>' . DESCRIPTION . "</p>\n" === fields( $both ) );
 WC_Subscriptions_Cart::$contains = true;
 $out  = fields( $both );
-check( 'a store taking both, a subscription cart: the same description first, then the picker', 0 === strpos( $out, '<p>' . DESCRIPTION . "</p>\n" ) && $both->has_fields );
-check( 'the picker offers both, USDC on Base chosen', 2 === substr_count( $out, 'name="p2flux_network"' ) && false !== strpos( $out, 'value="base"  checked=\'checked\'' ) && false !== strpos( $out, 'USDT on Tron' ) );
+check( 'a store taking both, a subscription cart: ONE method, no coin choice (P2F-DUAL-SUB-001: the wallet decides)', '<p>' . DESCRIPTION . "</p>\n" === $out && ! $both->has_fields && false === strpos( $out, 'p2flux_network' ) );
 WC_Subscriptions_Cart::$contains = false;
 $half = gateway( array( 'networks' => 'both', 'recipient' => BASE_WALLET, 'tron_recipient' => 'TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU8' ) );
-check( 'both chosen but the Tron wallet is invalid: no picker', ! $half->has_fields );
+check( 'both chosen but the Tron wallet is invalid: no picker', ! $half->has_fields && false === strpos( fields( $half ), 'p2flux_network' ) );
+$js = (string) file_get_contents( __DIR__ . '/../assets/blocks.js' );
+check( 'the block checkout has no network picker either', false === strpos( $js, 'p2flux_network' ) && false === strpos( $js, 'NetworkPicker' ) );
 
 echo "\nthe Tron wallet setting\n";
 

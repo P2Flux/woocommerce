@@ -173,7 +173,7 @@ class P2Flux_WC_Lifecycle {
 	 * @return bool
 	 */
 	public static function tron_possible( $order ) {
-		if ( P2Flux_WC_Networks::TRON === (string) $order->get_meta( P2Flux_WC_Networks::PAID_META ) ) {
+		if ( P2Flux_WC_Networks::TRON === (string) $order->get_meta( P2Flux_WC_Networks::PAID_META ) || $order->get_meta( P2Flux_WC_Networks::DUAL_META ) ) {
 			return true;
 		}
 		foreach ( P2Flux_WC_Intents::all( $order ) as $item ) {

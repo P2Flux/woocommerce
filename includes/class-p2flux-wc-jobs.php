@@ -405,7 +405,8 @@ class P2Flux_WC_Jobs {
 	 * @return bool
 	 */
 	public static function flag_tron_signup( $order ) {
-		if ( $order->is_paid() || P2Flux_WC_Networks::TRON !== (string) $order->get_meta( P2Flux_WC_Networks::PAID_META ) ) {
+		// A dual signup (P2F-DUAL-SUB-001) too: until its event arrives, a Tron signup paid when signing is possible.
+		if ( $order->is_paid() || ( P2Flux_WC_Networks::TRON !== (string) $order->get_meta( P2Flux_WC_Networks::PAID_META ) && ! $order->get_meta( P2Flux_WC_Networks::DUAL_META ) ) ) {
 			return false;
 		}
 		$expires = (int) $order->get_meta( '_p2flux_expires_at' );
@@ -468,17 +469,20 @@ class P2Flux_WC_Jobs {
 	public static function setup_outcome( $order, $subscription = null ) {
 		$subscription = $subscription ? $subscription : P2Flux_WC_Subscriptions::for_order( $order );
 		$pending      = $subscription ? P2Flux_WC_Auth_History::pending( $subscription, true ) : null;
-		if ( ! $pending || P2Flux_WC_Networks::TRON !== P2Flux_WC_Networks::of_record( $pending ) || 0 !== strpos( (string) $pending['setup_token'], 'p2tsetup' ) ) {
+		$token        = self::tron_setup_token( $pending );
+		if ( '' === $token ) {
 			return array();
 		}
+		$dual = P2Flux_WC_Networks::is_dual( $pending );
 		try {
-			$outcome = P2Flux_WC_Client::for_environment( (string) $pending['environment'] )->subscriptionBySetup( (string) $pending['setup_token'] );
+			$outcome = P2Flux_WC_Client::for_environment( (string) $pending['environment'] )->subscriptionBySetup( $token );
 		} catch ( \P2FluxWC\Vendor\P2Flux\P2FluxException $e ) {
 			P2Flux_WC_Logger::log( 'tron setup outcome unavailable', array( 'order' => $order->get_id(), 'error' => $e->status ) );
 
-			return in_array( $e->status, array( 'NETWORK_ERROR', 'RPC_ERROR', 'RATE_LIMITED', 'INTERNAL_ERROR' ), true ) ? null : array();
+			// A dual setup's Tron side is asked only because a paid signup is possible: an answer that is not one is unknown.
+			return $dual || in_array( $e->status, array( 'NETWORK_ERROR', 'RPC_ERROR', 'RATE_LIMITED', 'INTERNAL_ERROR' ), true ) ? null : array();
 		} catch ( \Exception $e ) {
-			return array();
+			return $dual ? null : array();
 		}
 		$original = is_array( $outcome['first_charge'] ?? null ) ? $outcome['first_charge'] : array();
 		foreach ( is_array( $outcome['duplicates'] ?? null ) ? $outcome['duplicates'] : array() as $duplicate ) {
@@ -513,7 +517,7 @@ class P2Flux_WC_Jobs {
 	 */
 	public static function may_replace_tron_setup( $order, $subscription ) {
 		$earlier = P2Flux_WC_Auth_History::pending( $subscription, true );
-		if ( ! $earlier || P2Flux_WC_Networks::TRON !== P2Flux_WC_Networks::of_record( $earlier ) ) {
+		if ( '' === self::tron_setup_token( $earlier ) ) {
 			return true;
 		}
 		$outcome = self::setup_outcome( $order, $subscription );
@@ -562,7 +566,25 @@ class P2Flux_WC_Jobs {
 		}
 		$pending = P2Flux_WC_Auth_History::pending( $subscription, true );
 
-		return $pending && P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $pending ) ? 'keep' : 'fresh';
+		// A dual setup (P2F-DUAL-SUB-001) keeps Tron's rules: never a fresh one while the old one may still be paid.
+		return $pending && ( P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $pending ) || P2Flux_WC_Networks::is_dual( $pending ) ) ? 'keep' : 'fresh';
+	}
+
+	/**
+	 * The Tron setup token P2Flux answers about a pending setup's Tron signup: a Tron setup's own, or the Tron side
+	 * of a dual one (P2F-DUAL-SUB-001). '' when the setup has no Tron signup.
+	 *
+	 * @param mixed $pending Pending setup record.
+	 * @return string
+	 */
+	public static function tron_setup_token( $pending ) {
+		if ( ! is_array( $pending ) ) {
+			return '';
+		}
+		$token = P2Flux_WC_Networks::is_dual( $pending ) ? (string) ( $pending['tron_setup_token'] ?? '' )
+			: ( P2Flux_WC_Networks::TRON === P2Flux_WC_Networks::of_record( $pending ) ? (string) $pending['setup_token'] : '' );
+
+		return 0 === strpos( $token, 'p2tsetup' ) ? $token : '';
 	}
 
 	/**
@@ -605,7 +627,7 @@ class P2Flux_WC_Jobs {
 	public static function redeliver_tron_signup( $order, array $proof ) {
 		$subscription = P2Flux_WC_Subscriptions::for_order( $order );
 		$pending      = $subscription ? P2Flux_WC_Auth_History::pending( $subscription, true ) : null;
-		if ( ! $pending || P2Flux_WC_Networks::TRON !== P2Flux_WC_Networks::of_record( $pending ) ) {
+		if ( '' === self::tron_setup_token( $pending ) ) {
 			return new WP_Error( 'p2flux_no_setup', __( 'This order has no USDT subscription signup to ask about.', 'p2flux-for-woocommerce' ) );
 		}
 		$problem = P2Flux_WC_Refunds::proof_problem( $order, $proof, P2Flux_WC_Refunds::tron_wallet( $order ) );
@@ -619,7 +641,7 @@ class P2Flux_WC_Jobs {
 		$client = P2Flux_WC_Client::for_environment( (string) $pending['environment'], P2Flux_WC_Client::TIMEOUT, array( 'merchantToken' => $token ) );
 		unset( $token );
 		try {
-			$client->redeliverSubscriptionCreated( (string) $pending['setup_token'] );
+			$client->redeliverSubscriptionCreated( self::tron_setup_token( $pending ) );
 		} catch ( \Exception $e ) {
 			$reason = $e instanceof \P2FluxWC\Vendor\P2Flux\P2FluxException ? (string) ( $e->raw['reason'] ?? $e->status ) : '';
 			P2Flux_WC_Logger::log( 'tron signup redelivery refused', array( 'order' => $order->get_id(), 'reason' => $reason ) );

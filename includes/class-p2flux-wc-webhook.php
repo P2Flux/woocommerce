@@ -97,14 +97,15 @@ class P2Flux_WC_Webhook {
 	 */
 	public static function create_setup( $client, array $terms, $order ) {
 		$extras = self::setup_extras( $order );
-		if ( P2Flux_WC_Networks::is_tron_address( $terms['recipient'] ?? null ) ) {
-			/* Tron: the webhook is the only way the subscription reaches this store, so there is no setup
-			 * without it (the gateway checked it can be had), and no way back (`return_url` is Base-only). */
+		$tron = P2Flux_WC_Networks::is_tron_address( $terms['recipient'] ?? null );
+		if ( $tron || ! empty( $terms['tron_recipient'] ) ) {
+			/* Tron (and a dual setup's Tron signup): the webhook is the only way the subscription reaches this store, so
+			 * there is no setup without it (the gateway checked it can be had), and no way back (`return_url` is Base-only). */
 			if ( empty( $extras['notify_url'] ) ) {
 				throw new \RuntimeException( 'a Tron subscription needs the webhook' );
 			}
 
-			return $client->createSubscription( $terms + array( 'notify_url' => $extras['notify_url'] ) );
+			return $client->createSubscription( $terms + ( $tron ? array( 'notify_url' => $extras['notify_url'] ) : $extras ) );
 		}
 		if ( $extras ) {
 			try {
@@ -440,12 +441,13 @@ class P2Flux_WC_Webhook {
 			$salt = is_string( $payload['salt'] ?? null ) ? $payload['salt'] : '';
 		}
 		$salt = strtolower( (string) $salt );
-		if ( '' === $salt || ( $pending && strtolower( (string) ( $pending['salt'] ?? '' ) ) === $salt ) ) {
+		// A dual setup's Tron signup carries the salt derived from the setup's own (P2F-DUAL-SUB-001): salt_names() knows both.
+		if ( '' === $salt || ( $pending && P2Flux_WC_Networks::salt_names( $pending, $salt ) ) ) {
 			return null;
 		}
 		$known = null; // The terms this subscription was set up with: its pending setup, else its newest record.
 		foreach ( P2Flux_WC_Auth_History::all( $subscription ) as $record ) {
-			if ( is_array( $record ) && strtolower( (string) ( $record['salt'] ?? '' ) ) === $salt ) {
+			if ( is_array( $record ) && P2Flux_WC_Networks::salt_names( $record, $salt ) ) {
 				return null;
 			}
 			$known = is_array( $record ) ? $record : $known;
@@ -453,7 +455,7 @@ class P2Flux_WC_Webhook {
 		$known = $pending ? $pending : $known;
 		/* Only a setup of THIS store, for these terms, is an older window of this order (review 2 L2): it pays this
 		 * store's Tron address the same amount every same period. Anything else is not ours to report. */
-		$recipient = is_array( $known ) ? P2Flux_WC_Networks::tron_hex( (string) ( $known['recipient'] ?? '' ) ) : '';
+		$recipient = is_array( $known ) ? P2Flux_WC_Networks::tron_hex( (string) ( ! empty( $known['tron_recipient'] ) ? $known['tron_recipient'] : ( $known['recipient'] ?? '' ) ) ) : '';
 		if ( '' === $recipient || strtolower( (string) ( $payload['recipient'] ?? '' ) ) !== $recipient
 			|| (string) ( $payload['amount'] ?? '' ) !== (string) (int) ( $known['units'] ?? 0 )
 			|| (int) ( $payload['period'] ?? 0 ) !== (int) ( $known['period'] ?? -1 ) ) {

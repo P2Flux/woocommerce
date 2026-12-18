@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **One Subscribe for both coins (P2F-DUAL-SUB-001).** A store that takes both networks no longer shows a network
+  picker for a subscription either (classic and block checkout). The signup is ONE setup that takes USDC on Base and
+  USDT on Tron at the same price; the wallet the customer connects in the P2Flux checkout decides, and renewals stay on
+  that network. The network is taken from the `subscription.created` event, never from the order. A Tron signup's
+  first period is paid when signing and is never charged again; the order is paid only once the chain shows it.
+- A dual setup needs a public https store address, at least 1 USDT per period and a period of a day or more on
+  mainnet. Otherwise the subscription is refused with a sentence - never a silent USDC-only setup.
+- A dual signup is never replaced by a fresh setup while it may still be paid: the pay page re-offers the same
+  setup, and after it expires a new one is made only when P2Flux says its Tron side was not paid. Single-network
+  stores behave exactly as before. Vendored sdk-php `feat/dual-sub` 88b36cb (UNRELEASED, dev pin).
+
 ## 1.5.1 - 2026-12-18
 
 ### Changed

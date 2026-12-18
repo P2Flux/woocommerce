@@ -246,7 +246,7 @@
 			}
 			if ( popup && popup.closed ) {
 				window.clearInterval( timer );
-				freshSetup = 'subscribe' === config.mode && ! config.tron && !! config.ajax.setup;
+				freshSetup = 'subscribe' === config.mode && ! config.tron && ! config.dual && !! config.ajax.setup;
 				say( config.i18n.closed, 'warn' );
 				offerCheck();
 			}

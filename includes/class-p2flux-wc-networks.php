@@ -33,8 +33,8 @@ class P2Flux_WC_Networks {
 	/** Settings: which networks the store takes. */
 	const BOTH = 'both';
 
-	/** The order's network choice at checkout, kept so the pay page and a reload honour it. */
-	const CHOICE_META = '_p2flux_network_choice';
+	/** A subscription signup order whose setup takes both networks (P2F-DUAL-SUB-001): its network comes from the signup event. */
+	const DUAL_META = '_p2flux_dual_sub';
 	/** The network that actually paid an order (only written for Tron; absent = Base). */
 	const PAID_META = '_p2flux_network';
 	/** The paid transaction in the network's own form (Tron: 64 hex without 0x). */
@@ -300,23 +300,11 @@ class P2Flux_WC_Networks {
 	}
 
 	/**
-	 * The network the customer picked at checkout, from the request. '' when none (or not one of
-	 * these). Read in process_payment, after WooCommerce verified the checkout nonce.
+	 * The network of a subscription signup for this order (one-time: one_time_context()).
 	 *
-	 * @return string
-	 */
-	public static function posted_choice() {
-		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- WooCommerce checked the checkout nonce before process_payment runs.
-		$value = isset( $_POST['p2flux_network'] ) ? sanitize_text_field( wp_unslash( $_POST['p2flux_network'] ) ) : '';
-
-		return in_array( $value, array( self::BASE, self::TRON ), true ) ? $value : '';
-	}
-
-	/**
-	 * The network of a subscription signup for this order (one-time: one_time_context()), kept on the order.
-	 *
-	 * One enabled network: that one. Both: the customer's pick at checkout, else the one stored on the
-	 * order, else Base (whose hosted checkout then still offers Tron - the fallback picker).
+	 * One enabled network: that one. Both: Base, as ONE dual setup that also takes USDT on Tron
+	 * (dual_tron_recipient()). The buyer never picks a coin (owner, 18 Dec 2026): the wallet in the P2Flux
+	 * checkout decides, and the network the subscription runs on comes from its signup event.
 	 *
 	 * @param WC_Order $order    Order.
 	 * @param array    $settings Gateway settings.
@@ -324,18 +312,62 @@ class P2Flux_WC_Networks {
 	 */
 	public static function for_order( $order, array $settings ) {
 		$enabled = self::enabled( $settings );
-		if ( ! $enabled ) {
+
+		return $enabled ? $enabled[0] : '';
+	}
+
+	/**
+	 * The Tron wallet a subscription setup of this store also takes (P2F-DUAL-SUB-001): the store takes both
+	 * networks. '' for a single-network store, whose setups are exactly what they were.
+	 *
+	 * @param array $settings Gateway settings.
+	 * @return string
+	 */
+	public static function dual_tron_recipient( array $settings ) {
+		return array( self::BASE, self::TRON ) === self::enabled( $settings ) ? self::recipient( self::TRON, $settings ) : '';
+	}
+
+	/**
+	 * Is this stored setup a dual one (a Base setup that also takes USDT on Tron)?
+	 *
+	 * @param mixed $record Pending setup record.
+	 * @return bool
+	 */
+	public static function is_dual( $record ) {
+		return is_array( $record ) && self::BASE === self::of_record( $record ) && self::valid_tron_address( $record['tron_recipient'] ?? '' );
+	}
+
+	/**
+	 * The salt of the Tron side of a dual setup: derived from the Base setup's salt by the API, so a Tron
+	 * capability proves which Base setup it came from.
+	 *
+	 * @param string $base_salt The Base setup's salt (decimal).
+	 * @return string 0x + 64 hex, or '' when the salt is not a Base one.
+	 */
+	public static function dual_tron_salt( $base_salt ) {
+		if ( 1 !== preg_match( '/^\d{1,78}$/D', (string) $base_salt ) ) {
 			return '';
 		}
-		if ( 1 === count( $enabled ) ) {
-			return $enabled[0];
-		}
-		$choice = self::posted_choice();
-		if ( '' === $choice ) {
-			$choice = (string) $order->get_meta( self::CHOICE_META );
+
+		if ( ! class_exists( '\P2FluxWC\Vendor\P2Flux\Keccak' ) ) {
+			require_once __DIR__ . '/vendor/p2flux/Keccak.php';
 		}
 
-		return in_array( $choice, $enabled, true ) ? $choice : self::BASE;
+		return \P2FluxWC\Vendor\P2Flux\Keccak::hash256( 'p2flux.dual-sub.tron:' . $base_salt );
+	}
+
+	/**
+	 * Does a setup salt name this stored setup: its own, or the Tron side of a dual one?
+	 *
+	 * @param mixed  $record Setup or authorization record.
+	 * @param string $salt   Salt.
+	 * @return bool
+	 */
+	public static function salt_names( $record, $salt ) {
+		$own  = is_array( $record ) ? strtolower( (string) ( $record['salt'] ?? '' ) ) : '';
+		$salt = strtolower( (string) $salt );
+
+		return '' !== $own && '' !== $salt && ( $own === $salt || ( ! empty( $record['tron_recipient'] ) && self::dual_tron_salt( $own ) === $salt ) );
 	}
 
 	/**

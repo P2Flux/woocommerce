@@ -54,7 +54,6 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 
 		$this->title       = $this->get_option( 'title' );
 		$this->description = $this->get_option( 'description' );
-		$this->has_fields  = count( P2Flux_WC_Networks::enabled( $this->settings ) ) > 1;
 
 		add_action( 'woocommerce_update_options_payment_gateways_' . $this->id, array( $this, 'process_admin_options' ) );
 		add_action( 'woocommerce_receipt_' . $this->id, array( $this, 'receipt_page' ) );
@@ -227,44 +226,6 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 	}
 
 	/**
-	 * The network picker at checkout, shown only when the store takes both networks and a subscription
-	 * is bought (it runs on one network). A one-time purchase has no coin choice: the wallet in the
-	 * P2Flux checkout decides (owner, 18 Dec 2026).
-	 *
-	 * @return void
-	 */
-	public function payment_fields() {
-		// The description exactly as WooCommerce prints it (and 1.4.0 did); the picker only below it.
-		parent::payment_fields();
-		if ( ! $this->has_fields || ! $this->subscription_checkout() ) {
-			return;
-		}
-		?>
-		<fieldset class="p2flux-networks">
-			<legend><?php esc_html_e( 'Pay with', 'p2flux-for-woocommerce' ); ?></legend>
-			<?php foreach ( self::network_choices() as $value => $label ) : ?>
-				<label class="p2flux-networks__option">
-					<input type="radio" name="p2flux_network" value="<?php echo esc_attr( $value ); ?>" <?php checked( P2Flux_WC_Networks::BASE, $value ); ?> />
-					<?php echo esc_html( $label ); ?>
-				</label>
-			<?php endforeach; ?>
-		</fieldset>
-		<?php
-	}
-
-	/**
-	 * What the picker offers, by network: the coin and the network, which is what a customer's wallet holds.
-	 *
-	 * @return array<string,string>
-	 */
-	public static function network_choices() {
-		return array(
-			P2Flux_WC_Networks::BASE => __( 'USDC on Base', 'p2flux-for-woocommerce' ),
-			P2Flux_WC_Networks::TRON => __( 'USDT on Tron', 'p2flux-for-woocommerce' ),
-		);
-	}
-
-	/**
 	 * The network a new payment for this order uses (P2Flux_WC_Networks::for_order()).
 	 *
 	 * @param WC_Order $order Order.
@@ -419,13 +380,6 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 			return array( 'result' => 'failure' );
 		}
 
-		// The customer's pick (both networks only), kept so the pay page and a reload honour it.
-		$picked = P2Flux_WC_Networks::posted_choice();
-		if ( '' !== $picked && count( P2Flux_WC_Networks::enabled( $this->settings ) ) > 1 ) {
-			$order->update_meta_data( P2Flux_WC_Networks::CHOICE_META, $picked );
-			$order->save();
-		}
-
 		$native = $this->native_product_in( $order );
 		if ( $native && ! $order->get_meta( P2Flux_WC_Subscriptions::NATIVE_META ) ) {
 			$created = $this->create_native_subscription( $order, $native );
@@ -576,10 +530,16 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		if ( '' === $network ) {
 			return new WP_Error( 'p2flux_wallet', __( 'This store has no payout wallet set up for P2Flux.', 'p2flux-for-woocommerce' ) );
 		}
+		/* P2F-DUAL-SUB-001: a store taking both networks makes ONE Base setup that also takes USDT on Tron; the buyer's
+		 * wallet in the P2Flux checkout decides, and the signup event says which network won (P2Flux_WC_Activation). */
+		$dual_tron = P2Flux_WC_Networks::BASE === $network ? P2Flux_WC_Networks::dual_tron_recipient( $this->settings ) : '';
 
+		/* A dual setup is never replaced by a fresh one while it is open (like Tron): once a network holds it, the
+		 * other is refused, and a Tron signature has paid the first period - a second setup could charge twice. */
 		$pending = P2Flux_WC_Auth_History::pending( $subscription );
 		if ( $pending && P2Flux_WC_Auth_History::reusable( $pending ) && (int) $pending['units'] === $units && (int) $pending['period'] === $period
-			&& P2Flux_WC_Networks::of_record( $pending ) === $network && ! ( $fresh && P2Flux_WC_Networks::TRON !== $network ) ) {
+			&& P2Flux_WC_Networks::of_record( $pending ) === $network && (string) ( $pending['tron_recipient'] ?? '' ) === $dual_tron
+			&& ! ( $fresh && P2Flux_WC_Networks::TRON !== $network && '' === $dual_tron ) ) {
 			return $pending;
 		}
 
@@ -588,11 +548,14 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		$client    = P2Flux_WC_Client::for_environment( $environment );
 		$tron      = P2Flux_WC_Networks::TRON === $network;
 
-		if ( $tron ) {
-			$problem = self::tron_subscription_problem( $order, $units, $period, $environment );
+		if ( $tron || '' !== $dual_tron ) {
+			// A dual setup must suit the Tron side too, or there is none (never a silent Base-only one; the API refuses it too).
+			$problem = self::tron_subscription_problem( $order, $units, $period, $environment, '' !== $dual_tron );
 			if ( null !== $problem ) {
 				return $problem;
 			}
+		}
+		if ( $tron ) {
 			// Tron takes no approval size and no contract version: the buyer approves the amount plus the network fee cap.
 			$terms = array(
 				'recipient' => $recipient,
@@ -609,6 +572,9 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 				'period'    => $period,
 				'allowance' => P2Flux_WC_Money::allowance_term( (string) $this->get_option( 'allowance', 'unlimited' ) ),
 			) + P2Flux_WC_Client::setup_version_term( $units );
+			if ( '' !== $dual_tron ) {
+				$terms['tron_recipient'] = $dual_tron;
+			}
 		}
 		// The signup order's number; each renewal charge later carries its own (P2Flux_WC_Charger).
 		$merchant_ref = P2Flux_WC_Client::merchant_ref( $order );
@@ -617,13 +583,25 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		}
 
 		// Never a new Tron setup while the earlier one of this order is already paid (it would charge twice).
-		$may = $tron ? P2Flux_WC_Jobs::may_replace_tron_setup( $order, $subscription ) : true;
+		$may = $tron || '' !== $dual_tron ? P2Flux_WC_Jobs::may_replace_tron_setup( $order, $subscription ) : true;
 		if ( is_wp_error( $may ) ) {
 			return $may;
 		}
 
 		try {
 			$setup = P2Flux_WC_Webhook::create_setup( $client, $terms, $order );
+			// The Tron side's own token (the same one the checkout makes from this setup): what P2Flux_WC_Jobs asks about a Tron signup.
+			$twin = '' !== $dual_tron ? $client->tronPost( '/v1/subscriptions/for-base', array( 'setup' => (string) $setup['setup_token'] ) ) : array();
+			if ( '' !== $dual_tron && 0 !== strpos( (string) ( $twin['setup_token'] ?? '' ), 'p2tsetup' ) ) {
+				throw new \RuntimeException( 'no Tron side for a dual setup' );
+			}
+		} catch ( \P2FluxWC\Vendor\P2Flux\P2FluxException $e ) {
+			P2Flux_WC_Logger::error( 'could not create a subscription setup', array( 'order' => $order->get_id(), 'error' => $e->status ) );
+			if ( 'TRON_SIDE_REFUSED' === ( $e->raw['reason'] ?? '' ) ) {
+				return new WP_Error( 'p2flux_tron_side', __( 'This subscription cannot be offered in USDC on Base and USDT on Tron: USDT subscriptions need at least 1 USDT per period and renew at most once a day.', 'p2flux-for-woocommerce' ) );
+			}
+
+			return new WP_Error( 'p2flux_unavailable', __( 'P2Flux could not be reached. Please try again in a moment.', 'p2flux-for-woocommerce' ) );
 		} catch ( \Exception $e ) {
 			P2Flux_WC_Logger::error( 'could not create a subscription setup', array( 'order' => $order->get_id(), 'error' => $e->getMessage() ) );
 
@@ -648,6 +626,10 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		if ( $tron ) {
 			$record = array_merge( $record, P2Flux_WC_Webhook::tron_setup_fields( $setup ) );
 		}
+		if ( '' !== $dual_tron ) {
+			$record['tron_recipient']   = $dual_tron;
+			$record['tron_setup_token'] = (string) ( $twin['setup_token'] ?? '' );
+		}
 
 		P2Flux_WC_Auth_History::set_pending( $subscription, $record );
 
@@ -655,6 +637,11 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 			$subscription->update_meta_data( P2Flux_WC_Networks::PAID_META, P2Flux_WC_Networks::TRON );
 			$order->update_meta_data( P2Flux_WC_Networks::PAID_META, P2Flux_WC_Networks::TRON );
 			// The customer pays period 0 when signing, so the order stays open while the setup can be signed (cancel_unpaid).
+			$order->update_meta_data( '_p2flux_expires_at', (int) $record['expires'] );
+		}
+		if ( '' !== $dual_tron ) {
+			// Its network is known only from the signup event; until then a Tron signup (paid when signing) is possible.
+			$order->update_meta_data( P2Flux_WC_Networks::DUAL_META, '1' );
 			$order->update_meta_data( '_p2flux_expires_at', (int) $record['expires'] );
 		}
 		$subscription->update_meta_data( '_p2flux_env', $environment );
@@ -764,21 +751,6 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 	private function is_subscription_order( $order ) {
 		// A renewal order paid by hand is an ordinary one-time payment; only the parent is a signup.
 		return null !== P2Flux_WC_Subscriptions::for_order( $order, true );
-	}
-
-	/**
-	 * Is this checkout a subscription signup: the cart, or on the pay page the order being paid.
-	 *
-	 * @return bool
-	 */
-	public function subscription_checkout() {
-		if ( function_exists( 'is_checkout_pay_page' ) && is_checkout_pay_page() ) {
-			$order = wc_get_order( absint( get_query_var( 'order-pay' ) ) );
-
-			return $order ? $this->is_subscription_order( $order ) : false;
-		}
-
-		return self::cart_has_subscription();
 	}
 
 	/**
@@ -898,10 +870,17 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 	 * @param int      $units       Amount per period.
 	 * @param int      $period      Seconds.
 	 * @param string   $environment TEST | LIVE.
+	 * @param bool     $dual        A dual setup (both coins, P2F-DUAL-SUB-001): no "choose USDC" advice.
 	 * @return WP_Error|null
 	 */
-	public static function tron_subscription_problem( $order, $units, $period, $environment ) {
+	public static function tron_subscription_problem( $order, $units, $period, $environment, $dual = false ) {
 		$extras = P2Flux_WC_Webhook::setup_extras( $order );
+		if ( $dual && ( empty( $extras['notify_url'] ) || (int) $units < P2Flux_WC_Networks::TRON_MIN_UNITS || (int) $period < P2Flux_WC_Networks::tron_min_period( $environment ) ) ) {
+			// One setup for both coins, so no coin to fall back to: the store sells this plan with P2Flux only when both work.
+			return new WP_Error( 'p2flux_tron_side', empty( $extras['notify_url'] )
+				? __( 'Subscriptions in USDC on Base and USDT on Tron need this store to be reachable over https.', 'p2flux-for-woocommerce' )
+				: __( 'This subscription cannot be offered in USDC on Base and USDT on Tron: USDT subscriptions need at least 1 USDT per period and renew at most once a day.', 'p2flux-for-woocommerce' ) );
+		}
 		if ( empty( $extras['notify_url'] ) ) {
 			return new WP_Error( 'p2flux_tron_webhook', __( 'USDT subscriptions need this store to be reachable over https. Please choose USDC on Base for this subscription.', 'p2flux-for-woocommerce' ) );
 		}
