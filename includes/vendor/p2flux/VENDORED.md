@@ -1,6 +1,6 @@
 # Vendored: p2flux/sdk-php
 
-Source: https://github.com/P2Flux/sdk-php UNRELEASED `88b36cb` (commit `88b36cbfb16bb559bc2c5c01d26fe7cec0b63c86`), copied by
+Source: https://github.com/P2Flux/sdk-php UNRELEASED `40317bf` (commit `40317bf261527df22134dc8d2b4e51d16f5f1505`), copied by
 `dev/vendor-sdk.sh --unreleased` from the commit itself, not from a working tree. NOT A RELEASE: re-vendor
 from the SDK release tag before building a release (dev/release-check.sh refuses this copy).
 

@@ -6,7 +6,7 @@ Tested up to: 7.2
 Requires PHP: 8.1
 WC requires at least: 8.0
 WC tested up to: 11.0
-Stable tag: 1.5.1
+Stable tag: 1.6.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -309,6 +309,11 @@ working while new ones use the new key.
 9. A simple product turned into a P2Flux Native Subscription with one checkbox and an interval.
 
 == Changelog ==
+
+= 1.6.0 =
+* One Subscribe button for both coins. A store that takes USDC on Base and USDT on Tron no longer asks the customer to pick a network for a subscription either: the wallet the customer connects in the P2Flux checkout decides (an EVM wallet such as MetaMask subscribes in USDC on Base, TronLink in USDT on Tron, both: USDC on Base by default with TronLink in the wallet list), at the same price. Renewals stay on that network. Nothing to change in your settings.
+* Stores that take one network see no change.
+* Subscriptions in a store that takes both coins need a public https store address, at least 1 USDT per billing period and a period of a day or more. If the P2Flux service has this feature switched off, the subscription is set up in USDC on Base as before, and the log says so.
 
 = 1.5.1 =
 * A store that takes both networks no longer asks the customer to pick a coin for a one-time purchase: the wallet the customer connects in the P2Flux checkout decides (USDC on Base or USDT on Tron, the same price). Subscriptions still ask for the network, because a subscription runs on one network.

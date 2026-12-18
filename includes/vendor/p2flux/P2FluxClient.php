@@ -1369,14 +1369,22 @@ final class P2FluxClient
      * Tron: as createPayment() - a `T...` `recipient` makes a Tron-only link, `tron_recipient` a Base link that
      * also takes USDT on Tron. Link and manage tokens carry their chain id, so every later call finds its API.
      *
-     * @param array{kind: string, recipient: string, amount: string, label?: string, expires_at?: int, gas_payment_mode?: string, period?: int, periods?: int, suspend_after_days?: int, notify_url?: string, return_url?: string, private_payment?: 'hinkal', merchant_ref?: string, confirmation?: 'standard'|'fast'|'safe', tron_recipient?: string} $terms
+     * P2F-DUAL-SUB-001: `dual` => true with `tron_recipient` on a `subscription` link (where the API has dual subscriptions
+     * on) lets the buyer's wallet pick USDC on Base or USDT on Tron (renewals stay there); `manage` then lists, stops and
+     * collects its Tron subscribers too (`network` tron). Opt-in: without `dual` (or `single`) a subscription link's
+     * `tron_recipient` changes nothing, as before. "Collect now" for a Tron subscriber answers the Tron API's collect answer
+     * and refuses `merchant_ref`; the status is refused (RPC_ERROR, reason TRON_SIDE_UNAVAILABLE) while Tron cannot be read.
+     * `single` => true (implies `dual`): ONE subscriber in total (a billing panel's own service) - the network is locked
+     * right before the buyer signs, the first wallet whose signature is accepted takes the link; any other refused.
+     *
+     * @param array{kind: string, recipient: string, amount: string, label?: string, expires_at?: int, gas_payment_mode?: string, period?: int, periods?: int, suspend_after_days?: int, notify_url?: string, return_url?: string, private_payment?: 'hinkal', merchant_ref?: string, confirmation?: 'standard'|'fast'|'safe', tron_recipient?: string, dual?: bool, single?: bool} $terms
      * @return array{link: string, manage: string, kind: string, id: string, recipient: string, amount: string, amount_units: string, created_at: int, expires_at: int, return_url?: string, checkout_url?: string, merchant_ref?: string, merchant_ref_verified?: bool, ...}
      */
     public function createPaymentLink(array $terms): array
     {
         // A `T...` recipient makes a Tron-only link; `tron_recipient` beside a Base one a link that takes both.
         if (self::isTronAddress($terms['recipient'] ?? null)) {
-            self::refuseBaseOnly(array_intersect_key($terms, array_flip(['gas_payment_mode', 'private_payment', 'confirmation', 'tron_recipient'])));
+            self::refuseBaseOnly(array_intersect_key($terms, array_flip(['gas_payment_mode', 'private_payment', 'confirmation', 'tron_recipient', 'dual', 'single'])));
 
             return $this->tronCall('/v1/links', $terms) + ['network' => 'tron'];
         }
@@ -1750,7 +1758,7 @@ final class P2FluxClient
      * TERMS_MISMATCH, UNKNOWN_EVENT and MALFORMED; answer 4xx/5xx for WEBHOOK_SIGNATURE_INVALID / WEBHOOK_TOO_OLD.
      * Throws P2FluxException when the API cannot be asked right now: answer 5xx, P2Flux sends it again.
      *
-     * @param array{salt: string, recipient?: string, amount_units?: string, period?: int, keys?: array<string, string>, tolerance_sec?: int} $expect
+     * @param array{salt: string, recipient?: string, tron_recipient?: string, amount_units?: string, period?: int, keys?: array<string, string>, tolerance_sec?: int} $expect
      * @return array{confirmed: bool, event_id: string, type: string, reason?: string, dedupe_key?: string, subscription?: string, subscription_id?: string, payer?: string, allowance?: string, allowance_ready?: bool, merchant_ref?: string}
      */
     public function handleSubscriptionCreated(string $rawBody, string $signature, array $expect): array

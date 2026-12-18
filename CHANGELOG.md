@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0 - 2026-12-19
 
 ### Changed
 
@@ -13,7 +13,7 @@
   mainnet. Otherwise the subscription is refused with a sentence - never a silent USDC-only setup.
 - A dual signup is never replaced by a fresh setup while it may still be paid: the pay page re-offers the same
   setup, and after it expires a new one is made only when P2Flux says its Tron side was not paid. Single-network
-  stores behave exactly as before. Vendored sdk-php `feat/dual-sub` 88b36cb (UNRELEASED, dev pin).
+  stores behave exactly as before. Vendored sdk-php 0.18.0 (release candidate: `feat/dual-sub` 40317bf, re-vendored from the v0.18.0 tag before the release build).
 - A P2Flux API with dual subscriptions switched off (`DUAL_SUBSCRIPTIONS_OFF`, or an older API that refuses the
   field without a reason) gets the same subscription as a plain USDC on Base setup, and the log says so. Any other
   refusal stays an error.
