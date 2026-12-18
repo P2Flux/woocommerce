@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (USDT on Tron, branch feat/tron - not released)
+## 1.5.0 - RELEASE-DAY
 
 ### Added
 
@@ -84,7 +84,7 @@
     by hand" instead of "try again".
   - Base-only stores: no new request field, meta, note, query or page output, except the fresh setup above (a
     second Base setup request, the same as the first, when a customer reopens a closed wallet window).
-- Vendored sdk-php is an unreleased feat/tron commit; a release needs sdk-php v0.17.0 (release-check refuses it).
+- Vendored sdk-php v0.17.0 (commit 17281be; the v0.17.0 tag must point at that commit).
 
 ## 1.4.0 - 2026-12-01
 

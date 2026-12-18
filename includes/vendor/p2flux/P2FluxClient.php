@@ -160,6 +160,9 @@ final class P2FluxClient
         // ended: none, SETUP_RESERVED, FIRST_PAYMENT_SEEN, RESERVATION_LAPSED).
         'REFUND_IN_PROGRESS' => 'WAIT',
         'SETUP_ALREADY_USED' => 'INVALID_REQUEST',
+        // verifyPayment: a coin change delivery whose P2Flux fee is not paid (`reason` COIN_CHANGE_FEE_NOT_PAID, `status`
+        // possible). The money moved: never ask the buyer to pay again; the seller decides.
+        'PAYMENT_FEE_PENDING' => 'WAIT',
     ];
 
     /** A Tron address as the Tron API takes it: base58, starting with T. */
@@ -1009,6 +1012,10 @@ final class P2FluxClient
      * A Base intent of a dual order paid on Tron answers `network` 'tron'. A Base `$txHash` of 64 hex digits
      * without 0x (a Tron-style id) gets the 0x it needs.
      *
+     * `duplicates[]` (a dual order's other final payments) carry `refunded_units` and `refund_state` on a 0.17+ API.
+     * `code` PAYMENT_FEE_PENDING (`action` WAIT, `reason` COIN_CHANGE_FEE_NOT_PAID): a coin change delivery whose
+     * P2Flux fee is not paid - the money moved; never ask the buyer to pay again.
+     *
      * @return array{
      *     valid: bool,
      *     code?: string,
@@ -1417,7 +1424,11 @@ final class P2FluxClient
      * ask again for more), every subscriber of a subscription link.
      *
      * @param array{link?: string, manage?: string} $token
-     * @return array{kind: string, state: string, paid?: bool, payment?: array<string, mixed>, payments?: list<array<string, mixed>>, complete?: bool, subscribers?: list<array<string, mixed>>, ...}
+     * Manage view of an invoice paid more than once: `duplicates` (money to refund, never a sale), each with
+     * `refund_needed` (false once its refund is recorded in full; 0.17+ API), `refunded_units` and `refund_state`
+     * (`not_refunded` / `partially_refunded` / `refunded`). A Tron payment's `block_number` is "0": order by `timestamp`.
+     *
+     * @return array{kind: string, state: string, paid?: bool, payment?: array<string, mixed>, payments?: list<array<string, mixed>>, duplicates?: list<array<string, mixed>>, complete?: bool, subscribers?: list<array<string, mixed>>, ...}
      */
     public function paymentLinkStatus(array $token): array
     {
@@ -2245,6 +2256,11 @@ final class P2FluxClient
         }
         if (is_array($body['payments'] ?? null)) {
             $body['payments'] = array_map($fill, $body['payments']);
+        }
+        // Manage view of an invoice paid more than once: each duplicate keeps `refund_needed` (false once refunded in full,
+        // 0.17+ API), `refunded_units` and `refund_state` as the API sent them.
+        if (is_array($body['duplicates'] ?? null)) {
+            $body['duplicates'] = array_map($fill, $body['duplicates']);
         }
 
         return $body;

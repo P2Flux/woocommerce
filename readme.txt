@@ -6,11 +6,11 @@ Tested up to: 7.1
 Requires PHP: 8.1
 WC requires at least: 8.0
 WC tested up to: 11.0
-Stable tag: 1.4.0
+Stable tag: 1.5.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Accept USDC on Base straight to your own wallet, subscriptions included. Customers need no ETH. Non-custodial: nobody holds your money but you.
+Accept USDC on Base or USDT on Tron straight to your own wallet, subscriptions included. Non-custodial: nobody holds your money but you.
 
 == Description ==
 
@@ -43,7 +43,8 @@ product belongs to one of them, never both.
 
 = What you need =
 
-* A wallet address on Base that you control. Payments arrive there directly.
+* A wallet address on Base that you control, a Tron wallet address for USDT on Tron, or both. Payments
+  arrive there directly.
 * Prices in USD for subscriptions. One-time payments work in any currency the plugin can convert.
 * For advanced subscription features (trials, sign-up fees, variable subscriptions, switching),
   WooCommerce Subscriptions. Simple fixed subscriptions need nothing extra.
@@ -308,6 +309,13 @@ working while new ones use the new key.
 9. A simple product turned into a P2Flux Native Subscription with one checkbox and an interval.
 
 == Changelog ==
+
+= 1.5.0 =
+* USDT on Tron. New settings: Networks (USDC on Base only - the default -, USDT on Tron only, or both) and a payout wallet on Tron. Same P2Flux fees on both networks. A store upgraded from 1.4.0 stays on Base only until you choose otherwise.
+* One-time payments, subscriptions (WooCommerce Subscriptions and native), refunds and payment recovery on Tron. Tron transactions link to tronscan.org. Customers paying on Tron use a Tron wallet such as TronLink and need some TRX for the network fee.
+* Tron subscriptions need a public https store address. The customer pays the first period when signing; each renewal pays the Tron network fee from the amount, up to the maximum the customer signed.
+* A store that takes both networks shows a network picker. An order is paid once: a second payment on the other network is flagged for a refund and is never counted as a sale.
+* Refunds of Tron subscription payments are made from your Tron wallet by hand; the order box says so.
 
 = 1.4.0 =
 * Lower fees on new subscriptions: 1.5% plus 0.05 USDC per payment (was 2% plus 0.10 USDC), through the P2Flux v2 contracts. Subscriptions started before 1.4.0 keep the terms the customer signed (2% plus 0.10 USDC per renewal) and keep renewing exactly as before, until the customer signs again. Subscriptions under 1 USDC per billing period stay on the earlier terms.
