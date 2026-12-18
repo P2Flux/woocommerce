@@ -605,7 +605,7 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 			}
 			// The Tron side's own token (the same one the checkout makes from this setup): what P2Flux_WC_Jobs asks about a Tron signup.
 			$twin = '' !== $dual_tron ? $client->tronPost( '/v1/subscriptions/for-base', array( 'setup' => (string) $setup['setup_token'] ) ) : array();
-			if ( '' !== $dual_tron && 0 !== strpos( (string) ( $twin['setup_token'] ?? '' ), 'p2tsetup' ) ) {
+			if ( '' !== $dual_tron && 0 !== strpos( (string) ( $twin['setup'] ?? '' ), 'p2tsetup' ) ) {
 				throw new \RuntimeException( 'no Tron side for a dual setup' );
 			}
 		} catch ( \P2FluxWC\Vendor\P2Flux\P2FluxException $e ) {
@@ -641,7 +641,7 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		}
 		if ( '' !== $dual_tron ) {
 			$record['tron_recipient']   = $dual_tron;
-			$record['tron_setup_token'] = (string) ( $twin['setup_token'] ?? '' );
+			$record['tron_setup_token'] = (string) ( $twin['setup'] ?? '' );
 		}
 
 		P2Flux_WC_Auth_History::set_pending( $subscription, $record );

@@ -1462,7 +1462,8 @@ $GLOBALS['p2flux_test_periods'] = array();
 p2flux_test_respond( '/v1/subscriptions', static function ( $payload ) use ( $BSALT ) {
 	return array( 200, array( 'setup_token' => 'p2setup3.dual-' . count( p2flux_test_calls( '/v1/subscriptions' ) ), 'salt' => $BSALT, 'amount' => $payload['amount'], 'expires_at' => time() + 1500, 'checkout_valid_until' => time() + 900, 'tron_recipient' => $payload['tron_recipient'] ?? null ) );
 } );
-p2flux_test_respond( '/tron/v1/subscriptions/for-base', array( 'setup_token' => 'p2tsetup1.twin', 'network_lock' => null ) );
+// The real answer (api-tron parent.ts for-base: createSubscription + network_lock + parent): the token is `setup`.
+p2flux_test_respond( '/tron/v1/subscriptions/for-base', array( 'network' => 'tron', 'setup' => 'p2tsetup1.twin', 'amount' => '12.99', 'period' => 2592000, 'max_gas_reimbursement' => '5', 'expires_at' => time() + 1500, 'network_lock' => null, 'parent' => array( 'network' => 'base', 'salt' => $BSALT ) ) );
 
 list( $dsub, $dorder ) = $dual_signup( 2001 );
 p2flux_test_reset_calls();
