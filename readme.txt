@@ -6,7 +6,7 @@ Tested up to: 7.2
 Requires PHP: 8.1
 WC requires at least: 8.0
 WC tested up to: 11.0
-Stable tag: 1.5.0
+Stable tag: 1.5.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -309,6 +309,9 @@ working while new ones use the new key.
 9. A simple product turned into a P2Flux Native Subscription with one checkbox and an interval.
 
 == Changelog ==
+
+= 1.5.1 =
+* A store that takes both networks no longer asks the customer to pick a coin for a one-time purchase: the wallet the customer connects in the P2Flux checkout decides (USDC on Base or USDT on Tron, the same price). Subscriptions still ask for the network, because a subscription runs on one network.
 
 = 1.5.0 =
 * USDT on Tron. New settings: Networks (USDC on Base only - the default -, USDT on Tron only, or both) and a payout wallet on Tron. Same P2Flux fees on both networks. A store upgraded from 1.4.0 stays on Base only until you choose otherwise.
