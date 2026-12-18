@@ -40,10 +40,10 @@ grep -qi "60.second\|short.period\|P2FLUX_WC_DEV" "$root/readme.txt" && note "re
 grep -q "UNRELEASED" "$root/includes/vendor/p2flux/VENDORED.md" \
   && note "the vendored SDK is an unreleased development copy: re-vendor from the SDK release tag"
 # An exact match on the release this version is built for: a describe string such as
-# `v0.17.0-4-g7cf8626` (a commit AFTER the tag) must fail here. USDT on Tron needs sdk-php 0.17.0;
+# `v0.17.0-4-g7cf8626` (a commit AFTER the tag) must fail here. Dual subscriptions need sdk-php 0.18.0;
 # set its commit here when that tag exists.
-grep -qE 'at `v0\.17\.0` \(commit `[0-9a-f]{40}`\)' "$root/includes/vendor/p2flux/VENDORED.md" \
-  || note "vendored SDK is not the v0.17.0 tag"
+grep -qE 'at `v0\.18\.0` \(commit `[0-9a-f]{40}`\)' "$root/includes/vendor/p2flux/VENDORED.md" \
+  || note "vendored SDK is not the v0.18.0 tag"
 # The bundled zip: build it the way the release does, and look inside.
 tmp="$(mktemp -d)"
 ( cd "$root" && git archive --format=tar --prefix=p2flux-for-woocommerce/ HEAD | tar -x -C "$tmp" ) 2>/dev/null
