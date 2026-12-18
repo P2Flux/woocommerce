@@ -229,9 +229,10 @@ class P2Flux_WC_Refunds {
 		return new WP_Error(
 			'p2flux_refund_in_progress',
 			sprintf(
-				/* translators: 1: amount and coin, 2: date and time. */
 				$open['reserved']
+					/* translators: 1: amount and coin, 2: date and time. */
 					? __( 'P2Flux already has an open refund of %1$s for this payment, and a refund page is sending it. Nothing new was prepared and nothing was sent. Wait for it to finish (at the latest %2$s), then check again.', 'p2flux-for-woocommerce' )
+					/* translators: 1: amount and coin, 2: date and time. */
 					: __( 'P2Flux already has an open refund of %1$s for this payment (prepared elsewhere, not sent yet). Nothing new was prepared and nothing was sent. Finish that one, or try again after %2$s.', 'p2flux-for-woocommerce' ),
 				$amount,
 				$until

@@ -526,7 +526,7 @@ class P2Flux_WC_Admin {
 	private static function notice( $message, $level = 'error' ) {
 		printf(
 			'<div class="notice notice-%s"><p>%s</p></div>',
-			in_array( $level, array( 'info', 'warning' ), true ) ? $level : 'error',
+			esc_attr( in_array( $level, array( 'info', 'warning' ), true ) ? $level : 'error' ),
 			esc_html( $message )
 		);
 	}
