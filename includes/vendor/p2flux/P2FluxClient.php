@@ -566,14 +566,21 @@ final class P2FluxClient
      * `raw['reason']` CONTRACTS_V2_UNAVAILABLE. The answer then carries `contract_version`, `fee_bps` and,
      * when the registry has a change scheduled, `pending_change` / `pending_changes`. Omit it for v1.
      *
-     * @param array{recipient: string, amount: string, period: int, end?: int, allowance?: string|array{periods: int}, merchant_ref?: string, notify_url?: string, return_url?: string, contract_version?: 1|2} $terms
+     * Optional `tron_recipient` with a `0x` recipient (P2F-DUAL-SUB-001, where the API has it on): your USDT wallet on
+     * Tron as well. ONE setup and ONE Subscribe button: the buyer's wallet in the hosted checkout decides - an EVM wallet
+     * subscribes in USDC on Base, TronLink alone in USDT on Tron, at the same price; renewals stay on that network.
+     * Refused when the Tron side would refuse these terms (`raw['reason']` TRON_SIDE_REFUSED) - send it again without it
+     * for a Base-only setup. A Tron signup's first period is paid at signup: never charge period 0 of a `network` tron
+     * subscription. Pass the same wallet as `tron_recipient` to handleSubscriptionCreated().
+     *
+     * @param array{recipient: string, amount: string, period: int, end?: int, allowance?: string|array{periods: int}, merchant_ref?: string, notify_url?: string, return_url?: string, contract_version?: 1|2, tron_recipient?: string} $terms
      * @return array{setup_token: string, salt: string, amount: string, expires_at: int, checkout_valid_until?: int, notify_url?: string, return_url?: string, merchant_ref?: string, merchant_ref_verified?: bool, contract_version?: 2, fee_bps?: int, pending_change?: array{fee_bps: int, fixed_network_fee_units: string, partner_rate: bool, effective_at: int}, pending_changes?: list<array{fee_bps: int, fixed_network_fee_units: string, partner_rate: bool, effective_at: int}>, ...}
      */
     public function createSubscription(array $terms): array
     {
         // A `T...` recipient: a subscription on Tron, renewed on Tron (no cross-network subscriptions).
         if (self::isTronAddress($terms['recipient'] ?? null)) {
-            self::refuseBaseOnly(array_intersect_key($terms, array_flip(['allowance', 'return_url', 'contract_version'])));
+            self::refuseBaseOnly(array_intersect_key($terms, array_flip(['allowance', 'return_url', 'contract_version', 'tron_recipient'])));
             // Checked first: the recurring contract is read with a GET, and a setup without it is not left half-made.
             if ($this->tronApiUrl !== '') {
                 $this->requireTransport('GET');
@@ -1779,6 +1786,18 @@ final class P2FluxClient
         $tron = self::isTronToken($data['subscription'] ?? null);
         $capability = $tron ? self::tokenPayload($data['subscription']) : [];
         $eventSalt = $tron ? ($capability['salt'] ?? null) : ($data['salt'] ?? null);
+        /* P2F-DUAL-SUB-001: the Tron signup of a dual Base setup. Its Tron salt is derived from the Base salt you stored, so
+         * the capability itself proves which Base setup it came from - checked here, never taken from the event. */
+        $dualSalt = null;
+        if ($tron && preg_match('/^\d{1,78}$/', $salt) === 1) {
+            if (!class_exists(Keccak::class)) {
+                require_once __DIR__ . '/Keccak.php';
+            }
+            $dualSalt = Keccak::hash256('p2flux.dual-sub.tron:' . $salt);
+            if (is_string($eventSalt) && hash_equals($dualSalt, strtolower($eventSalt))) {
+                $eventSalt = $salt;
+            }
+        }
         if (!is_string($data['subscription'] ?? null) || !is_string($data['subscription_id'] ?? null) || !is_string($eventSalt)) {
             return $no('MALFORMED');
         }
@@ -1810,11 +1829,15 @@ final class P2FluxClient
             }
             throw $e;
         }
-        if (!is_array($terms) || !hash_equals($salt, strtolower((string) ($terms['salt'] ?? '')))) {
+        if (!is_array($terms) || !hash_equals($dualSalt ?? $salt, strtolower((string) ($terms['salt'] ?? '')))) {
             return $no('NOT_YOUR_SETUP');
         }
         $same = static fn (string $key, mixed $want): bool => $want === null || strtolower((string) ($terms[$key] ?? '')) === strtolower((string) $want);
-        if (!$same('recipient', $expect['recipient'] ?? null) || !$same('amount_units', $expect['amount_units'] ?? null) || !$same('period', $expect['period'] ?? null)) {
+        // A Tron signup of a dual setup is paid to your Tron wallet: checked against `tron_recipient` (exactly: base58 is case-sensitive).
+        $recipientOk = $dualSalt !== null
+            ? (!is_string($expect['tron_recipient'] ?? null) || (string) ($terms['recipient'] ?? '') === $expect['tron_recipient'])
+            : $same('recipient', $expect['recipient'] ?? null);
+        if (!$recipientOk || !$same('amount_units', $expect['amount_units'] ?? null) || !$same('period', $expect['period'] ?? null)) {
             return $no('TERMS_MISMATCH');
         }
 
