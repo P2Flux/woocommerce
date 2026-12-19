@@ -1633,6 +1633,11 @@ foreach ( array(
 	check( 'kept: ' . substr( $msgid, 0, 60 ), false !== strpos( $source, "__( '" . $msgid . "'" ) || false !== strpos( $source, "esc_html__( '" . $msgid . "'" ) );
 }
 
+echo "\nno coin named before the wallet decides (review 2 L2/I1)\n";
+check( 'a Tron page names USDT', 'USDT' === P2Flux_WC_Checkout_Page::shown_coin( array( 'mode' => 'pay', 'tron' => true, 'poll' => true ) ) );
+check( 'a Base-only payment and subscription name USDC as before', 'USDC' === P2Flux_WC_Checkout_Page::shown_coin( array( 'mode' => 'pay', 'tron' => false, 'poll' => false ) ) && 'USDC' === P2Flux_WC_Checkout_Page::shown_coin( array( 'mode' => 'subscribe' ) ) );
+check( 'a dual setup and a Base payment that also takes USDT name no coin', 'USD' === P2Flux_WC_Checkout_Page::shown_coin( array( 'mode' => 'subscribe', 'dual' => true ) ) && 'USD' === P2Flux_WC_Checkout_Page::shown_coin( array( 'mode' => 'pay', 'tron' => false, 'poll' => true ) ) );
+
 // Nothing Tron ever went to the Base API in this file's subscription part.
 $base_calls = array_filter( $GLOBALS['p2flux_test_ever'], static function ( $c ) { return in_array( $c['path'], array( '/v1/charges', '/v1/subscriptions/status', '/v1/charges/recover' ), true ) && is_string( $c['payload']['subscription'] ?? null ) && 0 === strpos( $c['payload']['subscription'], 'p2ts' ); } );
 check( 'no Tron capability was ever sent to the Base API', 0 === count( $base_calls ) );

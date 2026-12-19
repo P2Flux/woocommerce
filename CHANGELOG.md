@@ -9,6 +9,8 @@
   USDT on Tron at the same price; the wallet the customer connects in the P2Flux checkout decides, and renewals stay on
   that network. The network is taken from the `subscription.created` event, never from the order. A Tron signup's
   first period is paid when signing and is never charged again; the order is paid only once the chain shows it.
+- The payment page names no coin for a dual setup or a Base payment that also takes USDT, before the wallet decides
+  (amount in USD, neutral texts; P2F-DUAL-SUB-001 review 2 L2).
 - A dual setup needs a public https store address, at least 1 USDT per period and a period of a day or more on
   mainnet. Otherwise the subscription is refused with a sentence - never a silent USDC-only setup.
 - A dual signup is never replaced by a fresh setup while it may still be paid: the pay page re-offers the same

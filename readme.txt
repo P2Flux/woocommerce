@@ -313,6 +313,7 @@ working while new ones use the new key.
 = 1.6.0 =
 * One Subscribe button for both coins. A store that takes USDC on Base and USDT on Tron no longer asks the customer to pick a network for a subscription either: the wallet the customer connects in the P2Flux checkout decides (an EVM wallet such as MetaMask subscribes in USDC on Base, TronLink in USDT on Tron, both: USDC on Base by default with TronLink in the wallet list), at the same price. Renewals stay on that network. Nothing to change in your settings.
 * Stores that take one network see no change.
+* The P2Flux payment page names no coin before the customer's wallet decides (the amount is shown in USD).
 * Subscriptions in a store that takes both coins need a public https store address, at least 1 USDT per billing period and a period of a day or more. If the P2Flux service has this feature switched off, the subscription is set up in USDC on Base as before, and the log says so.
 
 = 1.5.1 =

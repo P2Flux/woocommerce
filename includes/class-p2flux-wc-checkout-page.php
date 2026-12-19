@@ -86,7 +86,7 @@ class P2Flux_WC_Checkout_Page {
 		$units       = (int) $order->get_meta( '_p2flux_units' );
 		$rate        = (string) $order->get_meta( '_p2flux_rate' );
 		$tron        = ! empty( $config['tron'] );
-		$coin        = $tron ? 'USDT' : 'USDC';
+		$coin        = self::shown_coin( $config );
 
 		?>
 		<div class="p2flux-pay">
@@ -110,8 +110,11 @@ class P2Flux_WC_Checkout_Page {
 							'USDT' === $coin
 								/* translators: 1: exchange rate, 2: store currency code. */
 								? __( 'Converted at 1 USDT = %1$s %2$s.', 'p2flux-for-woocommerce' )
-								/* translators: 1: exchange rate, 2: store currency code. */
-								: __( 'Converted at 1 USDC = %1$s %2$s.', 'p2flux-for-woocommerce' ),
+								: ( 'USD' === $coin
+									/* translators: 1: exchange rate, 2: store currency code. */
+									? __( 'Converted at 1 USD = %1$s %2$s.', 'p2flux-for-woocommerce' )
+									/* translators: 1: exchange rate, 2: store currency code. */
+									: __( 'Converted at 1 USDC = %1$s %2$s.', 'p2flux-for-woocommerce' ) ),
 							$rate,
 							get_woocommerce_currency()
 						)
@@ -132,7 +135,9 @@ class P2Flux_WC_Checkout_Page {
 					echo esc_html(
 						'subscribe' === $config['mode']
 							? __( 'One wallet signature sets this up. Your wallet is not asked again for renewals.', 'p2flux-for-woocommerce' )
-							: __( 'Paid from your own wallet on Base. The money goes straight to the store.', 'p2flux-for-woocommerce' )
+							: ( 'USD' === $coin
+								? __( 'Paid from your own wallet. The money goes straight to the store.', 'p2flux-for-woocommerce' )
+								: __( 'Paid from your own wallet on Base. The money goes straight to the store.', 'p2flux-for-woocommerce' ) )
 					);
 				}
 				?>
@@ -161,7 +166,13 @@ class P2Flux_WC_Checkout_Page {
 
 			<?php if ( 'pay' === $config['mode'] ) : ?>
 				<p class="p2flux-pay__meta" id="p2flux-gas-note"<?php echo P2Flux_WC_Sponsorship::SPONSORED === $config['gas'] ? '' : ' hidden'; ?>>
-					<?php esc_html_e( 'The network fee is paid in USDC; the exact amount is shown before you confirm.', 'p2flux-for-woocommerce' ); ?>
+					<?php
+					echo esc_html(
+						'USD' === $coin
+							? __( 'The network fee is paid from the payment coin; the exact amount is shown before you confirm.', 'p2flux-for-woocommerce' )
+							: __( 'The network fee is paid in USDC; the exact amount is shown before you confirm.', 'p2flux-for-woocommerce' )
+					);
+					?>
 				</p>
 			<?php endif; ?>
 
@@ -275,6 +286,21 @@ class P2Flux_WC_Checkout_Page {
 			// the page asks once before offering to pay. A just-minted intent cannot have been paid.
 			'recheck'  => isset( $intent['created'] ) && time() - (int) $intent['created'] > MINUTE_IN_SECONDS,
 		);
+	}
+
+	/**
+	 * The coin the pay page names: USDT on Tron, USDC on Base, and none ('USD') while the buyer's wallet has not
+	 * decided - a dual setup, or a Base payment that also takes USDT (owner rule, P2F-DUAL-SUB-001).
+	 *
+	 * @param array $config The page config.
+	 * @return string
+	 */
+	public static function shown_coin( array $config ) {
+		if ( ! empty( $config['tron'] ) ) {
+			return 'USDT';
+		}
+		$undecided = ! empty( $config['dual'] ) || ( 'pay' === ( $config['mode'] ?? '' ) && ! empty( $config['poll'] ) );
+		return $undecided ? 'USD' : 'USDC';
 	}
 
 	/**
