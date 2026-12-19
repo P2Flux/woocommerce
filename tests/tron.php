@@ -1555,6 +1555,7 @@ $torder2->total = '0.50';
 p2flux_test_reset_calls();
 $tiny = $prep->invoke( $gw, $torder2, '1' );
 check( 'dual: under 1 USDT per period: refused with a sentence, nothing asked, no Base-only fallback', is_wp_error( $tiny ) && 'p2flux_tron_side' === $tiny->get_error_code() && 0 === count( p2flux_test_calls() ) );
+check( 'dual: the refusal names no coin, keeps the reason', is_wp_error( $tiny ) && 0 === strpos( $tiny->get_error_message(), 'This subscription cannot be offered with both wallets right now: ' ) && false !== strpos( $tiny->get_error_message(), 'once a day' ) && ! preg_match( '/USDC|USDT|Tron|Base/', $tiny->get_error_message() ) );
 list( $rsub, $rorder ) = $dual_signup( 2007 );
 p2flux_test_respond( '/v1/subscriptions', array( 'error' => 'INVALID_REQUEST', 'reason' => 'TRON_SIDE_REFUSED' ), 400 );
 p2flux_test_reset_calls();
@@ -1562,6 +1563,7 @@ $refused = $prep->invoke( $gw, $rorder, '1' );
 $made    = p2flux_test_calls( '/v1/subscriptions' );
 check( 'dual: the API refuses the Tron side: its error is shown, and no request without tron_recipient (no Base-only fallback)', is_wp_error( $refused ) && 'p2flux_tron_side' === $refused->get_error_code() && $made
 	&& count( $made ) === count( array_filter( $made, static function ( $c ) { return TRON_WALLET === ( $c['payload']['tron_recipient'] ?? '' ); } ) ) && null === P2Flux_WC_Auth_History::pending( $rsub ) );
+check( 'dual: the API refusal names no coin either', 0 === strpos( $refused->get_error_message(), 'This subscription cannot be offered with both wallets right now: ' ) && ! preg_match( '/USDC|USDT|Tron|Base/', $refused->get_error_message() ) );
 // Dual subscriptions switched off on the API (or an older API that names no reason): a plain Base setup instead.
 foreach ( array( 'DUAL_SUBSCRIPTIONS_OFF' => 2011, 'no reason' => 2012 ) as $why => $oid ) {
 	list( $osub2, $oorder2 ) = $dual_signup( $oid );

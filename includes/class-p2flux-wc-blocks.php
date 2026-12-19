@@ -128,8 +128,8 @@ final class P2Flux_WC_Blocks extends AbstractPaymentMethodType {
 		$gateway = $this->gateway();
 
 		return array(
-			'title'       => $gateway ? $gateway->get_option( 'title' ) : __( 'Pay with USDC', 'p2flux-for-woocommerce' ),
-			'description' => $gateway ? $gateway->get_option( 'description' ) : '',
+			'title'       => $gateway ? $gateway->title : __( 'Pay with USDC', 'p2flux-for-woocommerce' ),
+			'description' => $gateway ? $gateway->description : '',
 			// The block checkout ignores the classic gateway icon, so the mark is handed to the script
 			// and drawn in the label there.
 			'icon'        => plugins_url( 'assets/p2flux-mark.svg', P2FLUX_WC_FILE ),

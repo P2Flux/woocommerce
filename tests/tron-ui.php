@@ -152,6 +152,24 @@ check( 'both chosen but the Tron wallet is invalid: no picker', ! $half->has_fie
 $js = (string) file_get_contents( __DIR__ . '/../assets/blocks.js' );
 check( 'the block checkout has no network picker either', false === strpos( $js, 'p2flux_network' ) && false === strpos( $js, 'NetworkPicker' ) );
 
+echo "\nthe method title and description (no coin named before the wallet decides)\n";
+
+$base_desc = 'Pay in USDC from your own wallet on Base. No account needed.';
+$fresh     = gateway( array( 'networks' => 'both', 'recipient' => BASE_WALLET, 'tron_recipient' => TRON_WALLET, 'description' => $base_desc ) );
+check( 'both coins, title never saved: "Pay with crypto"', 'Pay with crypto' === $fresh->title, $fresh->title );
+check( 'both coins, the stored Base default description reads neutral', 'Pay from your own crypto wallet. No account needed.' === $fresh->description, $fresh->description );
+$stored = gateway( array( 'networks' => 'both', 'recipient' => BASE_WALLET, 'tron_recipient' => TRON_WALLET, 'title' => 'Pay with USDC' ) );
+check( 'both coins, the Base default title stored by a settings save: "Pay with crypto"', 'Pay with crypto' === $stored->title );
+check( 'a merchant\'s own description is kept', DESCRIPTION === $stored->description );
+$own = gateway( array( 'networks' => 'both', 'recipient' => BASE_WALLET, 'tron_recipient' => TRON_WALLET, 'title' => 'Crypto (USDC/USDT)' ) );
+check( 'a merchant\'s own title is kept', 'Crypto (USDC/USDT)' === $own->title );
+$blocks = (string) file_get_contents( __DIR__ . '/../includes/class-p2flux-wc-blocks.php' );
+check( 'the block checkout shows the same title and description (the gateway\'s, not the raw setting)', false !== strpos( $blocks, "'title'       => \$gateway ? \$gateway->title" ) && false !== strpos( $blocks, "'description' => \$gateway ? \$gateway->description" ) );
+$single = gateway( array( 'recipient' => BASE_WALLET, 'description' => $base_desc ) );
+check( 'Base only: "Pay with USDC" and the Base description, as before', 'Pay with USDC' === $single->title && $base_desc === $single->description );
+$half = gateway( array( 'networks' => 'both', 'recipient' => BASE_WALLET, 'tron_recipient' => 'TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU8', 'title' => 'Pay with USDC' ) );
+check( 'both chosen but only Base offered (invalid Tron wallet): "Pay with USDC"', 'Pay with USDC' === $half->title );
+
 echo "\nthe Tron wallet setting\n";
 
 $both = gateway( array( 'networks' => 'both', 'recipient' => BASE_WALLET, 'tron_recipient' => TRON_WALLET ) );

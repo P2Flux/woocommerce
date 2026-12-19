@@ -52,12 +52,32 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		$this->init_form_fields();
 		$this->init_settings();
 
-		$this->title       = $this->get_option( 'title' );
-		$this->description = $this->get_option( 'description' );
+		$this->title       = $this->buyer_text( 'title', 'Pay with USDC', __( 'Pay with crypto', 'p2flux-for-woocommerce' ) );
+		$this->description = $this->buyer_text( 'description', 'Pay in USDC from your own wallet on Base. No account needed.', __( 'Pay from your own crypto wallet. No account needed.', 'p2flux-for-woocommerce' ) );
 
 		add_action( 'woocommerce_update_options_payment_gateways_' . $this->id, array( $this, 'process_admin_options' ) );
 		add_action( 'woocommerce_receipt_' . $this->id, array( $this, 'receipt_page' ) );
 		add_action( 'woocommerce_scheduled_subscription_payment_' . $this->id, array( $this, 'scheduled_subscription_payment' ), 10, 2 );
+	}
+
+	/**
+	 * A buyer-facing setting. A store taking both coins names no coin before the wallet decides
+	 * (P2F-DUAL-SUB-001 owner rule), so there the untouched Base default reads neutral; a merchant's
+	 * own text and a single-network store's text are kept.
+	 *
+	 * @param string $key     Setting key.
+	 * @param string $english The Base default in English (WooCommerce stores the default, translated, on the first save).
+	 * @param string $neutral The text for a store taking both coins.
+	 * @return string
+	 */
+	private function buyer_text( $key, $english, $neutral ) {
+		$value = (string) $this->get_option( $key );
+		if ( 2 !== count( P2Flux_WC_Networks::enabled( $this->settings ) ) ) {
+			return $value;
+		}
+
+		// shortcut: a merchant who typed exactly the old default gets the neutral one too (indistinguishable from a stored default).
+		return in_array( $value, array( $english, (string) $this->form_fields[ $key ]['default'] ), true ) ? $neutral : $value;
 	}
 
 	/**
@@ -611,7 +631,7 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		} catch ( \P2FluxWC\Vendor\P2Flux\P2FluxException $e ) {
 			P2Flux_WC_Logger::error( 'could not create a subscription setup', array( 'order' => $order->get_id(), 'error' => $e->status ) );
 			if ( 'TRON_SIDE_REFUSED' === ( $e->raw['reason'] ?? '' ) ) {
-				return new WP_Error( 'p2flux_tron_side', __( 'This subscription cannot be offered in USDC on Base and USDT on Tron: USDT subscriptions need at least 1 USDT per period and renew at most once a day.', 'p2flux-for-woocommerce' ) );
+				return new WP_Error( 'p2flux_tron_side', __( 'This subscription cannot be offered with both wallets right now: it needs at least $1 per period and can renew at most once a day.', 'p2flux-for-woocommerce' ) );
 			}
 
 			return new WP_Error( 'p2flux_unavailable', __( 'P2Flux could not be reached. Please try again in a moment.', 'p2flux-for-woocommerce' ) );
@@ -891,8 +911,8 @@ class P2Flux_WC_Gateway extends WC_Payment_Gateway {
 		if ( $dual && ( empty( $extras['notify_url'] ) || (int) $units < P2Flux_WC_Networks::TRON_MIN_UNITS || (int) $period < P2Flux_WC_Networks::tron_min_period( $environment ) ) ) {
 			// One setup for both coins, so no coin to fall back to: the store sells this plan with P2Flux only when both work.
 			return new WP_Error( 'p2flux_tron_side', empty( $extras['notify_url'] )
-				? __( 'Subscriptions in USDC on Base and USDT on Tron need this store to be reachable over https.', 'p2flux-for-woocommerce' )
-				: __( 'This subscription cannot be offered in USDC on Base and USDT on Tron: USDT subscriptions need at least 1 USDT per period and renew at most once a day.', 'p2flux-for-woocommerce' ) );
+				? __( 'This subscription cannot be offered with both wallets right now: this store needs to be reachable over https.', 'p2flux-for-woocommerce' )
+				: __( 'This subscription cannot be offered with both wallets right now: it needs at least $1 per period and can renew at most once a day.', 'p2flux-for-woocommerce' ) );
 		}
 		if ( empty( $extras['notify_url'] ) ) {
 			return new WP_Error( 'p2flux_tron_webhook', __( 'USDT subscriptions need this store to be reachable over https. Please choose USDC on Base for this subscription.', 'p2flux-for-woocommerce' ) );
