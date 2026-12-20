@@ -6,7 +6,7 @@ Tested up to: 7.2
 Requires PHP: 8.1
 WC requires at least: 8.0
 WC tested up to: 11.0
-Stable tag: 1.6.0
+Stable tag: 1.6.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -309,6 +309,9 @@ working while new ones use the new key.
 9. A simple product turned into a P2Flux Native Subscription with one checkbox and an interval.
 
 == Changelog ==
+
+= 1.6.1 =
+* Fix for stores that keep orders in WordPress posts storage (HPOS off): the "needs your review" and "duplicate payment - refund due" notices could list orders that need nothing. Check an order's P2Flux notes before refunding. After an update, the plugin no longer re-checks every unpaid P2Flux order. Stores using WooCommerce's order tables (HPOS, the default) were not affected.
 
 = 1.6.0 =
 * One Subscribe button for both coins. A store that takes USDC on Base and USDT on Tron no longer asks the customer to pick a network for a subscription either: the wallet the customer connects in the P2Flux checkout decides (an EVM wallet such as MetaMask subscribes in USDC on Base, TronLink in USDT on Tron, both: USDC on Base by default with TronLink in the wallet list), at the same price. Renewals stay on that network. Nothing to change in your settings.

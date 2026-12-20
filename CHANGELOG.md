@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.6.1 - 2026-12-20
+
+### Fixed
+
+- **Legacy (posts) order store.** WooCommerce's posts order store drops `meta_query` (a `doing_it_wrong` notice since
+  WooCommerce 9.2), so on stores with HPOS off five order queries lost their filter (since 1.4.0/1.5.0): the admin
+  "needs your review" and "duplicate payment - refund due" notices could list any orders; after an update every unpaid
+  P2Flux order got a reconcile job (renewal orders could get a false "no settlement" note); the daily sweep's Tron-signup
+  pass read the oldest orders instead of the flagged ones. The queries now use `meta_key`/`meta_value`/`meta_compare`,
+  which both stores support. HPOS stores were not affected.
+
 ## 1.6.0 - 2026-12-20
 
 ### Changed
