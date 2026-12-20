@@ -891,8 +891,9 @@ echo "\nabandoned Tron signups\n";
 /** The sweep's order query, as far as it uses it: status, payment method, one meta EXISTS/NOT EXISTS, a limit, oldest first. */
 function wc_get_orders( $args ) {
 	$out = array();
+	// As the legacy (posts) order store: meta_query is dropped; meta_key/meta_compare work on both stores.
+	$clause = isset( $args['meta_key'] ) ? array( 'key' => $args['meta_key'], 'compare' => $args['meta_compare'] ?? '' ) : null;
 	foreach ( $GLOBALS['p2flux_test_orders'] as $order ) {
-		$clause = $args['meta_query'][0] ?? null;
 		$has    = $clause ? '' !== (string) $order->get_meta( $clause['key'] ) : true;
 		if ( in_array( $order->get_status(), (array) $args['status'], true ) && 'p2flux' === $order->get_payment_method()
 			&& ( ! $clause || ( 'EXISTS' === $clause['compare'] ? $has : ! $has ) ) ) {

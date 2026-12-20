@@ -334,6 +334,11 @@ class WC_Order_Item_Product {
  */
 function wc_get_orders( $args ) {
 	$out = array();
+	// As the legacy (posts) order store: meta_query is dropped; meta_key/meta_value/meta_compare work on both stores.
+	unset( $args['meta_query'] );
+	if ( isset( $args['meta_key'] ) ) {
+		$args['meta_query'] = array( array( 'key' => $args['meta_key'], 'value' => $args['meta_value'] ?? '', 'compare' => $args['meta_compare'] ?? '' ) );
+	}
 	if ( isset( $args['meta_query'] ) ) {
 		$clause = $args['meta_query'][0];
 		$exists = $clause['compare'] ?? '';

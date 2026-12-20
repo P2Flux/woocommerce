@@ -661,6 +661,13 @@ check( 'after an update, a reconciling order without a job gets one, whatever it
 P2Flux_WC_Jobs::after_update();
 check( 'and only one', 1 === count( array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) use ( $r1 ) { return P2Flux_WC_Jobs::RECONCILE === $j['hook'] && (int) $j['order'] === $r1->get_id(); } ) ) );
 $GLOBALS['p2flux_test_scheduled'] = array();
+// The legacy (posts) order store drops meta_query: an unpaid order that is NOT reconciling must still get no job.
+$was = $r1->get_meta( '_p2flux_reconciling' );
+$r1->update_meta_data( '_p2flux_reconciling', '' );
+P2Flux_WC_Jobs::after_update();
+check( 'an unpaid order that is not reconciling gets none (legacy order store too)', 0 === count( array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) use ( $r1 ) { return P2Flux_WC_Jobs::RECONCILE === $j['hook'] && (int) $j['order'] === $r1->get_id(); } ) ) );
+$r1->update_meta_data( '_p2flux_reconciling', $was );
+$GLOBALS['p2flux_test_scheduled'] = array();
 $r1->paid = true;
 P2Flux_WC_Jobs::after_update();
 check( 'a paid order left marked reconciling gets none', 0 === count( array_filter( $GLOBALS['p2flux_test_scheduled'], static function ( $j ) use ( $r1 ) { return P2Flux_WC_Jobs::RECONCILE === $j['hook'] && (int) $j['order'] === $r1->get_id(); } ) ) );

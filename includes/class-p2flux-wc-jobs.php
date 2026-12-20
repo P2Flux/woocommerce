@@ -77,13 +77,15 @@ class P2Flux_WC_Jobs {
 				'status'         => array( 'pending', 'on-hold', 'failed' ),
 				'limit'          => 500,
 				'return'         => 'ids',
-				'meta_query'     => array( array( 'key' => '_p2flux_reconciling', 'value' => '1' ) ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- once per plugin version.
+				// meta_key/meta_value, not meta_query: the legacy (posts) order store drops meta_query without a word.
+				'meta_key'       => '_p2flux_reconciling', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- once per plugin version.
+				'meta_value'     => '1', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value
 			)
 		);
 		$spread = 0;
 		foreach ( $orders as $order_id ) {
 			$order = wc_get_order( $order_id );
-			if ( $order && ! $order->is_paid() && 0 === self::pending_at( self::RECONCILE, array( (int) $order_id ) ) ) {
+			if ( $order && $order->get_meta( '_p2flux_reconciling' ) && ! $order->is_paid() && 0 === self::pending_at( self::RECONCILE, array( (int) $order_id ) ) ) {
 				// Spread out: one API call each, and there may be many after a long-broken queue.
 				self::schedule( 'reconcile', $order_id, 10 * $spread++ );
 			}
@@ -792,12 +794,8 @@ class P2Flux_WC_Jobs {
 				'limit'          => 50,
 				'return'         => 'ids',
 				// Unreported Tron signups have their own pass below: they never take the places of recoverable orders.
-				'meta_query'     => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
-					array(
-						'key'     => '_p2flux_setup_unconfirmed',
-						'compare' => 'NOT EXISTS',
-					),
-				),
+				'meta_key'       => '_p2flux_setup_unconfirmed', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- meta_query is dropped by the legacy order store.
+				'meta_compare'   => 'NOT EXISTS',
 			)
 		);
 
@@ -810,12 +808,8 @@ class P2Flux_WC_Jobs {
 				'orderby'        => 'date',
 				'order'          => 'ASC',
 				'return'         => 'ids',
-				'meta_query'     => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
-					array(
-						'key'     => '_p2flux_setup_unconfirmed',
-						'compare' => 'EXISTS',
-					),
-				),
+				'meta_key'       => '_p2flux_setup_unconfirmed', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- meta_query is dropped by the legacy order store.
+				'meta_compare'   => 'EXISTS',
 			)
 		);
 		foreach ( $signups as $order_id ) {

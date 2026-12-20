@@ -452,7 +452,9 @@ class P2Flux_WC_Admin {
 				'payment_method' => 'p2flux',
 				'status'         => array( 'pending', 'on-hold', 'failed' ),
 				'limit'          => 10,
-				'meta_query'     => array( array( 'key' => '_p2flux_needs_attention', 'value' => '1' ) ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- store screens only, at most 10 rows.
+				// meta_key/meta_value, not meta_query: the legacy (posts) order store drops meta_query without a word.
+				'meta_key'       => '_p2flux_needs_attention', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- store screens only, at most 10 rows.
+				'meta_value'     => '1', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value
 			)
 		) : array();
 		if ( $attention ) {
@@ -473,7 +475,8 @@ class P2Flux_WC_Admin {
 			array(
 				'payment_method' => 'p2flux',
 				'limit'          => 10,
-				'meta_query'     => array( array( 'key' => P2Flux_WC_Duplicates::FLAG, 'value' => '1' ) ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- store screens only, at most 10 rows.
+				'meta_key'       => P2Flux_WC_Duplicates::FLAG, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- store screens only, at most 10 rows.
+				'meta_value'     => '1', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value
 			)
 		) : array();
 		if ( $due ) {
