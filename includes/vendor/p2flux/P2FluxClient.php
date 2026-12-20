@@ -2080,13 +2080,15 @@ final class P2FluxClient
      * subscriptionRegistered() (merchant token). `duplicates`: other subscriptions of the same setup - refund their
      * first payment by hand, never activate them. `payer` only with a merchant token (or partner key). Records are
      * kept 7 days unpaid, 30 days after you fetched an active one (else until its terms end); then `state` 'unknown'.
+     * Dual setup: its Tron token or the Base setup token (`p2setup2.`) itself - both ask about its Tron subscription.
      *
      * @return array{network: 'tron', subscribed: bool, state: 'none'|'pending'|'active'|'ended'|'unknown', setup_expires_at: int, subscription_id?: string, payer?: string, start?: int, next_charge_at?: int, first_charge?: array<string, string>|null, duplicate_of?: string, duplicates?: list<array<string, mixed>>, merchant_ref?: string, merchant_ref_verified?: bool, ...}
      */
     public function subscriptionBySetup(string $setup): array
     {
-        if (!self::isTronToken($setup)) {
-            throw new \InvalidArgumentException('subscriptionBySetup is a Tron call: pass a Tron setup token (p2tsetup1.)');
+        // A dual setup's Base token (p2setup2.) too: the Tron API answers for its Tron side.
+        if (!self::isTronToken($setup) && !str_starts_with($setup, 'p2setup2.')) {
+            throw new \InvalidArgumentException('subscriptionBySetup is a Tron call: pass a Tron setup token (p2tsetup1.) or the Base token of a dual setup (p2setup2.)');
         }
 
         return $this->tronCall('/v1/subscriptions/by-setup', ['setup' => $setup]) + ['network' => 'tron'];
@@ -2097,14 +2099,16 @@ final class P2FluxClient
      * also after its retries ran out; never a new subscription. Needs this client's merchantToken for the receiving
      * wallet (or a partner key). Refused: EXCHANGE_NOT_SELLER (reason MERCHANT_TOKEN_REQUIRED), PERMISSION_NOT_FOUND
      * (reason NOT_SUBSCRIBED: nothing paid and confirmed yet), INVALID_REQUEST (reason NO_NOTIFY_URL), RATE_LIMITED
-     * (3 an hour per subscription). Answer the event with handleSubscriptionCreated().
+     * (3 an hour per subscription). Answer the event with handleSubscriptionCreated(). Dual setup: its Tron token or
+     * the Base setup token (`p2setup2.`) - the event of its Tron subscription.
      *
      * @return array{network: 'tron', subscription_id: string, event_id: string, queued: bool}
      */
     public function redeliverSubscriptionCreated(string $setup): array
     {
-        if (!self::isTronToken($setup)) {
-            throw new \InvalidArgumentException('redeliverSubscriptionCreated is a Tron call: pass a Tron setup token (p2tsetup1.)');
+        // A dual setup's Base token (p2setup2.) too: the Tron API answers for its Tron side.
+        if (!self::isTronToken($setup) && !str_starts_with($setup, 'p2setup2.')) {
+            throw new \InvalidArgumentException('redeliverSubscriptionCreated is a Tron call: pass a Tron setup token (p2tsetup1.) or the Base token of a dual setup (p2setup2.)');
         }
 
         return $this->tronCall('/v1/subscriptions/redeliver', ['setup' => $setup]) + ['network' => 'tron'];
